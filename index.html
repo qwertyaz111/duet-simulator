@@ -1207,25 +1207,25 @@
         let cum = 0;
         for (let k = 0; k < nSteps; k++) {
             const t = (k + 0.5) * dt; // ストローク開始からの秒
-            let sp = 0.45;
+            let sp = 0.62;
             for (let j = 0; j < notesInStroke.length; j++) {
                 const nn = notesInStroke[j];
                 const onSec = beatToSec(nn.onset) - st.startSec;
                 const ndSec = beatToSec(nn.onset + nn.dur) - beatToSec(nn.onset);
-                let amp = j === 0 ? 1.25 : 0.95;
+                let amp = j === 0 ? 0.78 : 0.52;
                 const pN = VIOLIN_NOTES[st.startIdx + j - 1];
                 if (!pN || nn.onset - (pN.onset + pN.dur) >= 0.75
-                    || Math.abs(nn.onset % 4) < 0.01 || ndSec >= 1.2) amp += 0.50;
-                else if (Math.abs(nn.onset % 1) < 0.01) amp += 0.30;
-                const dA = (t - onSec - 0.075) / 0.080;
+                    || Math.abs(nn.onset % 4) < 0.01 || ndSec >= 1.2) amp += 0.28;
+                else if (Math.abs(nn.onset % 1) < 0.01) amp += 0.16;
+                const dA = (t - onSec - 0.065) / 0.105;
                 sp += amp * Math.exp(-dA * dA);
                 if (ndSec >= 1.2) { // 長い音の盛り上がり
                     const dS = (t - onSec - ndSec * 0.55) / (ndSec * 0.22);
-                    sp += 0.45 * Math.exp(-dS * dS);
+                    sp += 0.30 * Math.exp(-dS * dS);
                 }
             }
             const dE = (st.durSec - t) / 0.055; // 返しの直前は減速して止まる
-            sp *= 1 - 0.45 * Math.exp(-dE * dE);
+            sp *= 1 - 0.32 * Math.exp(-dE * dE);
             cum += sp * dt;
             table[k + 1] = cum;
         }
@@ -1290,9 +1290,14 @@
                 // 発音同期: 速い連続音 (0.26秒以下) 以外は音ごとに弓を返す。
                 // 速い一弓の中は拍頭・8音で区切り、返しが拍に合うようにする
                 const prevSec = prev ? beatToSec(prev.onset + prev.dur) - beatToSec(prev.onset) : 99;
-                const fastLegato = !!cur && gap < 0.25 && nSec <= 0.26 && prevSec <= 0.30
-                    && i - cur.startIdx < 4 && wouldSec <= 1.2
-                    && !(i - cur.startIdx >= 2 && Math.abs(n.onset % 1) < 0.01);
+                // natural bow tuning 2026-12-15: フレーズ単位のグルーピング。
+                // 中速の順次進行は一弓にまとめ、同音反復・大きな跳躍・小節頭で返す
+                const leapSemi = prev ? Math.abs(n.midi - prev.midi) : 99;
+                const fastLegato = !!cur && ((gap < 0.25 && nSec <= 0.26 && prevSec <= 0.30)
+                        || (gap < 0.12 && nSec <= 0.42 && prevSec <= 0.45 && leapSemi >= 1 && leapSemi <= 7))
+                    && i - cur.startIdx < 4 && wouldSec <= 1.6
+                    && !(i - cur.startIdx >= 2 && Math.abs(n.onset % 4) < 0.01)
+                    && !(i - cur.startIdx >= 3 && Math.abs(n.onset % 1) < 0.01);
                 if (!cur || gap >= 0.5 || repSame || !fastLegato) {
                     cur = { startIdx: i, startBeat: n.onset, startSec: beatToSec(n.onset), dir: (BOW_STROKES.length % 2 === 0) ? 1 : -1 };
                     BOW_STROKES.push(cur);
@@ -1323,7 +1328,7 @@
                 // アーティキュレーション分類: 速い短音の連続=スピッカート、
                 // 長い音を含む一弓=レガート、それ以外 (中庸の分離弓)=デタシェ
                 const avgNoteSec = st.durSec / Math.max(1, nNotes);
-                st.art = (avgNoteSec <= 0.24 && nNotes >= 3) ? 'spiccato'
+                st.art = (avgNoteSec <= 0.26 && nNotes >= 3) ? 'spiccato'
                     : (st.long || avgNoteSec >= 0.8) ? 'legato' : 'detache';
                 buildBowTable(st, VIOLIN_NOTES.slice(st.startIdx, st.startIdx + nNotes));
             }
@@ -1828,8 +1833,6 @@
                 const heelWorldZ = isRight ? 0.12 : 0.06;
                 // 脛の終わり (足首位置): 右はサステインペダルのレバー上に乗せ、
                 // 左は少し引いて床方向へリラックス。膝は実長を保つ2ボーンIKで解く。
-                const ankle = new THREE.Vector3(footX, isRight ? 0.090 : ankleY,
-                    (isRight ? 0.305 : 0.11) - layout.bz);
                 const solveKnee = ank => {
                     const dY = ank.y - hip.y, dZ = ank.z - hip.z;
                     const dist = Math.hypot(dY, dZ);
@@ -1839,6 +1842,30 @@
                         (hip.y + ank.y) / 2 + (dZ / dist) * hgt,
                         (hip.z + ank.z) / 2 + (-dY / dist) * hgt);
                 };
+                // 脛先 (足なし) の底面がサステインペダルの上面前縁に触れる高さを解く。
+                // ペダル pivot (y=0.040,z=0.43)、toePad 上面前縁は local (y=0.009,z=-0.1525)、
+                // 回転は 0.10-0.13*amount。脛先中心は world z=0.305、底面は脛方向に垂直。
+                const pedalAnkleY = amount => {
+                    const rot = 0.10 - 0.13 * amount;
+                    const toeFrontZ = 0.43 + 0.009 * Math.sin(rot) - 0.1525 * Math.cos(rot);
+                    const toeFrontY = 0.04 + 0.009 * Math.cos(rot) + 0.1525 * Math.sin(rot);
+                    let ay = 0.090 - 0.016 * amount;
+                    for (let i = 0; i < 8; i++) {
+                        const ank = new THREE.Vector3(footX, ay, 0.305 - layout.bz);
+                        const kn = solveKnee(ank);
+                        const dir = new THREE.Vector3().subVectors(ank, kn).normalize();
+                        const halfW = torsoW * 0.18; // 脛ボックス幅 torsoW*0.36 の半分
+                        const c0y = ay - halfW * dir.z, c0z = 0.305 + halfW * dir.y;
+                        const c1y = ay + halfW * dir.z, c1z = 0.305 - halfW * dir.y;
+                        const contactZ = Math.max(toeFrontZ, c0z); // 底面の範囲内で最も手前の点
+                        const faceY = c0y + (c1y - c0y) * (contactZ - c0z) / (c1z - c0z);
+                        const topY = 0.04 + (0.009 - (contactZ - 0.43) * Math.sin(rot)) / Math.cos(rot);
+                        ay -= (faceY - topY + 0.001); // 1mm沈めて接触を見せる
+                    }
+                    return ay;
+                };
+                const ankle = new THREE.Vector3(footX, isRight ? pedalAnkleY(0) : ankleY,
+                    (isRight ? 0.305 : 0.11) - layout.bz);
                 const knee = solveKnee(ankle);
                 const seg = (a, b, w) => {
                     const dir = new THREE.Vector3().subVectors(b, a);
@@ -1853,7 +1880,7 @@
                 if (isRight) {
                     // ペダルの沈みに合わせて脛先も一緒に下げる (接触を保つ)
                     group.poseRightLeg = amount => {
-                        const ank = new THREE.Vector3(footX, 0.090 - 0.016 * amount, 0.305 - layout.bz);
+                        const ank = new THREE.Vector3(footX, pedalAnkleY(amount), 0.305 - layout.bz);
                         const kn = solveKnee(ank);
                         const place = (mesh, a, b) => {
                             const dir = new THREE.Vector3().subVectors(b, a);
@@ -2364,12 +2391,12 @@
                             const pN = VIOLIN_NOTES[idx - 1], nN = VIOLIN_NOTES[idx + 1];
                             const dPrev = pN ? beatToSec(pN.onset + pN.dur) - beatToSec(pN.onset) : 99;
                             const dNext = nN ? beatToSec(nN.onset + nN.dur) - beatToSec(nN.onset) : 99;
-                            if (dSec <= 0.24 && dPrev <= 0.30 && dNext <= 0.30) {
-                                const sp = Math.sin(Math.PI * Math.pow(phase, 0.8));
-                                bowLiftNow = sp * sp * 0.011;
+                            if (dSec <= 0.28 && dPrev <= 0.34 && dNext <= 0.34) {
+                                const phaseL = Math.min(1, Math.max(0, phase - 0.075 / Math.max(dSec, 0.01))); const sp = Math.sin(Math.PI * Math.pow(phaseL, 0.8));
+                                const uB = Math.min(1, Math.max(0, (phaseL - 0.16) / 0.68)); const airB = (uB <= 0 || uB >= 1) ? 0 : Math.pow(Math.sin(Math.PI * uB), 1.6); const hB = Math.max(0.006, Math.min(0.011, 0.005 + dSec * 0.018)) * (stroke && stroke.intense !== undefined ? 0.85 + 0.30 * stroke.intense : 1); bowLiftNow = airB * hB;
                             } else if (stroke && stroke.art === 'detache' && dSec > 0.24 && dSec <= 0.65) {
                                 // デタシェ: 音の切れ目で弓が一瞬だけ軽くなる
-                                bowLiftNow = Math.max(bowLiftNow, Math.pow(Math.sin(Math.PI * phase), 6) * 0.0045);
+                                bowLiftNow = 0; // detache stays on string
                             }
                         }
                         // 弓の圧: 弓元ほど重く、アクセントと長い音の盛り上がりで圧が入る。
@@ -2385,18 +2412,18 @@
                             const barHead = Math.abs(n.onset % 4) < 0.01;
                             // bite は発音瞬間に 0->1 と跳ばず、30ms かけて滑らかに噛む。
                             // 平滑化で噛みが弱くなった分、振幅と減衰を強めて戻す
-                            const biteAmp = (phraseHead || barHead || ndSec >= 1.2) ? 1.50
-                                : Math.abs(n.onset % 1) < 0.01 ? 0.95 : 0.60;
-                            bowBiteNow = biteAmp * (ndSec < 0.26 ? 0.70 : 1.0)
+                            const biteAmp = (phraseHead || barHead || ndSec >= 1.2) ? 1.05
+                                : Math.abs(n.onset % 1) < 0.01 ? 0.68 : 0.42;
+                            bowBiteNow = biteAmp * (ndSec < 0.26 ? 0.55 : 1.0)
                                 * smoothStep01(Math.max(0, ageSec - 0.012) / 0.055)
-                                * Math.exp(-Math.max(0, ageSec - 0.012) / 0.13);
-                            press += 0.42 * bowBiteNow;
+                                * Math.exp(-Math.max(0, ageSec - 0.012) / 0.16);
+                            press += 0.30 * bowBiteNow;
                             [pressSm, pressVel] = dampScalar(pressSm, Math.min(1, press), pressVel, 0.04, motionDtSec());
                             pressNow = pressSm;
                             bowArtNow = stroke ? (stroke.art || 'legato') : 'legato';
                             bowStringNow = violinStringOf(n.midi);
                             [bowStringSm, bowStringVel] = dampScalar(bowStringSm,
-                                stringLevelTarget(idx, beatPos), bowStringVel, 0.07, motionDtSec());
+                                stringLevelTarget(idx, beatPos), bowStringVel, 0.085, motionDtSec());
                         }
                         // フレーズの入りは、音が鳴る前に息を吸う (先行する呼吸)
                         const nxt = VIOLIN_NOTES[idx + 1];
@@ -2412,7 +2439,7 @@
                         if (nxt && beatPos > n.onset + n.dur && bowLiftDirLocal && stroke) {
                             const gapSecTotal = beatToSec(nxt.onset) - beatToSec(n.onset + n.dur);
                             if (gapSecTotal >= 0.5) {
-                                const tSec = beatToSec(beatPos) - beatToSec(n.onset + n.dur);
+                                const tSec = Math.max(0, beatToSec(beatPos) - beatToSec(n.onset + n.dur) - 0.075);
                                 const nStroke = BOW_STROKES[strokeIdx + 1];
                                 const endSlide = stroke.dir * stroke.width * 0.5;
                                 const startSlide = nStroke ? -nStroke.dir * nStroke.width * 0.5 : endSlide;
@@ -2421,31 +2448,31 @@
                                 let liftEnv;
                                 if (gapSecTotal <= 2.5) { const q = Math.sin(Math.PI * Math.min(1, (tSec / gapSecTotal) * 1.12)); liftEnv = q * q; }
                                 else { const q1 = Math.sin(Math.PI * Math.min(1, tSec / 0.9)), q2 = Math.sin(Math.PI * Math.min(1, (gapSecTotal - tSec) / 0.9)); liftEnv = Math.max(q1 * q1, q2 * q2); }
-                                bowLiftNow = liftEnv * 0.022;
+                                bowLiftNow = liftEnv * 0.008;
                                 if (gapSecTotal >= 2.0 && tSec >= gapSecTotal - 0.5) glanceEnv = 1;
                             }
                         }
                         // 弓の返しは一瞬で跳ねず、短い時間で滑らかに反転させる
                         if (slideSmooth === null) { slideSmooth = slide; slideVel = 0; }
-                        [slideSmooth, slideVel] = dampScalar(slideSmooth, slide, slideVel, 0.048, motionDtSec(), 1.50);
+                        [slideSmooth, slideVel] = dampScalar(slideSmooth, slide, slideVel, 0.058, motionDtSec(), 1.25);
                         bowSlideNow = slideSmooth; bowPhaseNow = progW; violinIdxNow = idx;
-                        laneNow = -(pressNow - 0.45) * 0.020;
-                        bowTiltTarget = (1 - pressNow) * 0.48;
+                        laneNow = -(pressNow - 0.45) * 0.012;
+                        bowTiltTarget = (1 - pressNow) * 0.30 + bowLiftNow * 5; // wrist absorbs rebound
                         // 弦移り: 弓の面は連続レベル (発音前から寄せ始め、臨界減衰で追う)
                         bowPlaneTarget = planeForLevel(bowStringSm)
                             + 0.10 * (progW - 0.5) * (stroke ? stroke.dir : 1);
-                        [bowPlaneSm, planeVel] = dampScalar(bowPlaneSm, bowPlaneTarget, planeVel, 0.08, motionDtSec());
+                        [bowPlaneSm, planeVel] = dampScalar(bowPlaneSm, bowPlaneTarget, planeVel, 0.095, motionDtSec());
                         // 弓位置: slide+ = 手が弦から遠い = 弓先側。弓元では肘が下がり
                         // 手首が曲がる弧 (手先が少し浮く)、弓先では腕が開いて伸びる。
                         // 肘の高さは弦でも変わる (G弦ほど高く、E弦ほど低い)
                         bowTipnessNow = Math.max(0, Math.min(1, 0.5 + slideSmooth / 0.42));
                         const frogness = 1 - bowTipnessNow;
                         const off = bowDirLocal.clone().multiplyScalar(0.29 + slideSmooth
-                            + (stroke ? stroke.dir : 1) * 0.006 * bowBiteNow);
+                            + (stroke ? stroke.dir : 1) * 0.004 * bowBiteNow);
                         if (violinXLocal) off.applyAxisAngle(violinXLocal, bowPlaneSm);
                         const handTarget = violinStringLocal.clone().addScaledVector(violinXLocal, laneNow).add(off);
                         if (bowLiftDirLocal) handTarget.addScaledVector(bowLiftDirLocal,
-                            bowLiftNow + 0.014 * frogness * frogness - 0.005 * bowTipnessNow
+                            bowLiftNow + 0.008 * frogness * frogness - 0.003 * bowTipnessNow
                             - (bowLiftNow > 0 ? 0 : 0.004 * pressNow));
                         const dynPoleT = new THREE.Vector3(-0.5,
                             -0.85 + bowTipnessNow * 0.60 + (3 - bowStringSm) * 0.16 - pressNow * 0.10,
@@ -2661,6 +2688,8 @@
             bowMesh.position.copy(handWorld);
             if (violinStringLocal && violinXLocal) {
                 const contactW = personA.bodyGroup.localToWorld(violinStringLocal.clone().addScaledVector(violinXLocal, laneNow));
+                if (bowLiftDirLocal && bowLiftNow > 0) contactW.addScaledVector(
+                    bowLiftDirLocal.clone().applyQuaternion(personA.bodyGroup.getWorldQuaternion(new THREE.Quaternion())), bowLiftNow * 0.82);
                 const dirC = contactW.sub(handWorld).normalize();
                 bowMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), dirC);
             } else {
@@ -2755,6 +2784,8 @@
                 if (violinStringLocal && violinXLocal) {
                     const contactW2 = personA.bodyGroup.localToWorld(
                         violinStringLocal.clone().addScaledVector(violinXLocal, laneNow));
+                    if (bowLiftDirLocal) contactW2.addScaledVector(
+                        bowLiftDirLocal.clone().applyQuaternion(personA.bodyGroup.getWorldQuaternion(new THREE.Quaternion())), 0.055 * endEnv);
                     const dirC2 = contactW2.sub(handW2).normalize();
                     bowMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), dirC2);
                     bowMesh.quaternion.multiply(new THREE.Quaternion()
