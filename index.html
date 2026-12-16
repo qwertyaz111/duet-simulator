@@ -3431,7 +3431,7 @@
             pedalAmount += (target - pedalAmount) * (1 - Math.pow(0.45, motionDtF));
             if (sustainPedal) sustainPedal.rotation.x = 0.10 - 0.13 * pedalAmount;
             if (personB && personB.poseRightLeg) personB.poseRightLeg(pedalAmount);
-            updatePianoKeys(currentBeatPos(), isPlayingMusic && !!audioCtx);
+            updatePianoKeys((audioCtx && DUET_TOTAL_BEATS && !musicStarting) ? secToBeat(audioCtx.currentTime - musicStartCtxTime + 0.025) % DUET_TOTAL_BEATS : currentBeatPos(), isPlayingMusic && !!audioCtx);
         }
 
         for (let i = particles.length - 1; i >= 0; i--) {
