@@ -2088,10 +2088,10 @@
         // 鍵盤棚の支え: 両端の細い前脚 (実物のアップライト型)
         [-1, 1].forEach(sx => {
             const legF = new THREE.Mesh(new THREE.BoxGeometry(0.040, PIANO_HEIGHT - 0.06, 0.050), blackPianoMat);
-            legF.position.set(sx * 0.70, (PIANO_HEIGHT - 0.06) / 2 + 0.01, 0.005);
+            legF.position.set(sx * 0.70, (PIANO_HEIGHT - 0.06) / 2, 0.005);
             piano.add(legF);
             const railF = new THREE.Mesh(new THREE.BoxGeometry(0.040, 0.035, 0.38), blackPianoMat);
-            railF.position.set(sx * 0.70, 0.028, 0.19);
+            railF.position.set(sx * 0.70, 0.0175, 0.19);
             piano.add(railF);
         });
         // チーク (鍵盤両端の頬木) と蓋前板 (フォールボード)・赤フェルト
