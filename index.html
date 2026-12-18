@@ -429,6 +429,12 @@
     for (let m = PIANO_KEY_LOW; m <= PIANO_KEY_HIGH; m++)
         if ([0, 2, 4, 5, 7, 9, 11].includes(m % 12)) PIANO_WHITES.push(m);
     const PIANO_KB_WIDTH = PIANO_WHITES.length * PIANO_WHITE_W; // 1.2272m
+    // 腕先の奥行き (ワールドz)。白鍵は前端z=0.20〜黒鍵前端z=0.252の露出部、
+    // 黒鍵は黒鍵中央 (z=0.252〜0.350) に置く。固定zだと白鍵でも黒鍵の列に見える。
+    const PIANO_HAND_Z_WHITE = 0.232, PIANO_HAND_Z_BLACK = 0.302;
+    function pianoIsBlackKey(midi) {
+        return ![0, 2, 4, 5, 7, 9, 11].includes(((Math.round(midi) % 12) + 12) % 12);
+    }
     function pianoKeyCenterX(midi) { // 整数MIDIの鍵中心x (ピアノgroupローカル=ワールドx)
         midi = Math.max(PIANO_KEY_LOW, Math.min(PIANO_KEY_HIGH, Math.round(midi)));
         if ([0, 2, 4, 5, 7, 9, 11].includes(midi % 12)) {
@@ -1383,7 +1389,12 @@
                 if (!byOnset.has(e[0])) byOnset.set(e[0], []);
                 byOnset.get(e[0]).push(e[1]);
             }
-            VOICE_STEPS[v] = [...byOnset.entries()].sort((a, b) => a[0] - b[0]).map(([onset, notes]) => ({ onset, avg: notes.reduce((a, b) => a + b, 0) / notes.length, count: notes.length, lo: Math.min(...notes), hi: Math.max(...notes) }));
+            VOICE_STEPS[v] = [...byOnset.entries()].sort((a, b) => a[0] - b[0]).map(([onset, notes]) => {
+                const black = notes.filter(n => pianoIsBlackKey(n)).length / notes.length;
+                return { onset, avg: notes.reduce((a, b) => a + b, 0) / notes.length,
+                         depth: PIANO_HAND_Z_WHITE + (PIANO_HAND_Z_BLACK - PIANO_HAND_Z_WHITE) * black,
+                         black, count: notes.length, lo: Math.min(...notes), hi: Math.max(...notes) };
+            });
         }
         buildPedalEvents(song);
         buildPianoPerf();
@@ -2469,7 +2480,7 @@
         person.arms.forEach((arm, i) => {
             const side = i === 0 ? -1 : 1;
             const S = arm.anchor.position;
-            const want = new THREE.Vector3(pianoKeyXForMidi(side < 0 ? 72 : 48), PIANO_HEIGHT - benchSeatY + 0.01, 0.28 - pianoBenchZ);
+            const want = new THREE.Vector3(pianoKeyXForMidi(side < 0 ? 72 : 48), PIANO_HEIGHT - benchSeatY + 0.01, PIANO_HAND_Z_WHITE - pianoBenchZ);
             const d = want.sub(S);
             const dist = Math.min(d.length(), arm.totalLen * 0.97);
             poseArmTo(arm, S.clone().addScaledVector(d.normalize(), dist));
@@ -3328,7 +3339,7 @@
                     }
                     if (!cur) {
                         // まだ出番のない手も、最初の音の位置で鍵盤に置いておく (体の揺れで沈まないよう)
-                        if (nxt) voiceData[key] = { arm, avgUse: nxt.avg, dip: 0, lift: 0, wristAccent: 0.45 };
+                        if (nxt) voiceData[key] = { arm, avgUse: nxt.avg, depthUse: nxt.depth, blackUse: nxt.black, dip: 0, lift: 0, wristAccent: 0.45 };
                         return;
                     }
                     // 左手の和音が切り替わったら、体のアクセントを立てる
@@ -3343,29 +3354,34 @@
                         dip = wr.dip; lift = wr.lift; wristAccent = wr.accent;
                     }
                     // 次の音が近いと、手は音の少し前から次の位置へ動き出す (先行)
-                    let avgUse = cur.avg;
+                    let avgUse = cur.avg, depthUse = cur.depth, blackUse = cur.black;
                     if (nxt) {
                         const gapSec = beatToSec(nxt.onset) - beatToSec(cur.onset);
                         if (gapSec < 0.22) {
                             // 密集したフレーズでは音ごとに往復せず、近い音の重心から弾く (実際の手も指で処理して位置はほぼ固定)
                             const nowSec = beatToSec(beatPosP);
-                            let sw = 0, sa = 0;
+                            let sw = 0, sa = 0, sd = 0, sb = 0;
                             for (const st of VOICE_STEPS[voice]) {
                                 const d = beatToSec(st.onset) - nowSec;
                                 if (d < -0.03) continue;
                                 if (d > 0.24) break;
                                 const w = Math.exp(-Math.max(0, d) / 0.10);
-                                sw += w; sa += w * st.avg;
+                                sw += w; sa += w * st.avg; sd += w * st.depth; sb += w * st.black;
                             }
-                            if (sw > 0) avgUse = sa / sw;
+                            if (sw > 0) { avgUse = sa / sw; depthUse = sd / sw; blackUse = sb / sw; }
                         } else {
                             const dt = beatToSec(nxt.onset) - beatToSec(beatPosP);
                             // 次の音までの間隔が長いほど早くから動き出す (遅い曲ほど先行を長く)。発音の瞬間には次の位置に着いているのが自然
                             const win = Math.min(0.45, Math.max(0.13, gapSec * 0.55));
-                            if (dt < win) avgUse = cur.avg + (nxt.avg - cur.avg) * ((win - dt) / win);
+                            if (dt < win) {
+                                const f = (win - dt) / win;
+                                avgUse = cur.avg + (nxt.avg - cur.avg) * f;
+                                depthUse = cur.depth + (nxt.depth - cur.depth) * f;
+                                blackUse = cur.black + (nxt.black - cur.black) * f;
+                            }
                         }
                     }
-                    voiceData[key] = { arm, avgUse, dip, lift, wristAccent };
+                    voiceData[key] = { arm, avgUse, depthUse, blackUse, dip, lift, wristAccent };
                 });
                 // 両手が鍵盤上で入れ替わらないよう、最低限の間隔 (約5半音 ≒ 6cm) を保つ
                 if (voiceData.rh && voiceData.lh) {
@@ -3379,6 +3395,7 @@
                 [['rh', voiceData.rh], ['lh', voiceData.lh]].forEach(([key, vd]) => {
                     if (!vd) return;
                     const arm = vd.arm, dip = vd.dip, avgUse = vd.avgUse;
+                    const depthUse = vd.depthUse, blackUse = vd.blackUse || 0;
                     const lift = vd.lift || 0, wristAccent = vd.wristAccent || 0.45;
                     // 肩の体重移動: 叩く側の肩が沈んで外へ開く（手は鍵盤上に固定）
                     {
@@ -3390,7 +3407,7 @@
                             torsoH - personB.userData.torsoW * 0.15 - 0.016 * weight - 0.006 * dip,
                             0.010 * weight);
                     }
-                    const want = new THREE.Vector3(pianoKeyXForMidi(avgUse), PIANO_HEIGHT - benchSeatY + 0.01 - 0.017 * dip + 0.020 * lift, 0.28 - pianoBenchZ);
+                    const want = new THREE.Vector3(pianoKeyXForMidi(avgUse), PIANO_HEIGHT - benchSeatY + 0.01 + 0.008 * blackUse - 0.017 * dip + 0.020 * lift, depthUse - pianoBenchZ);
                     const S = arm.anchor.position;
                     const wantY = want.y;
                     const d = want.sub(S);
