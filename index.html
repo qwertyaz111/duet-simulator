@@ -429,6 +429,7 @@
     let scene, camera, renderer, clock;
     let personA, personB, furnitureGroup, stageGroup;
     let currentView = '3rd';
+    // 一人称視点は常に揺れなし (安定) で固定。演奏の動き自体はそのまま。
     let rotation = { x: 0.15, y: 2.20 }, camDist = 2.6, isDragging = false, previousTouch = null;
 
     const CHAIR_HEIGHT = 0.42;
@@ -473,7 +474,7 @@
         const lo = Math.floor(m), hi = Math.min(PIANO_KEY_HIGH, lo + 1);
         return pianoKeyCenterX(lo) + (pianoKeyCenterX(hi) - pianoKeyCenterX(lo)) * (m - lo);
     }
-    let pianoKeyMeshes = {};   // midi -> {group, black, baseY}
+    let pianoKeyMeshes = {};   // midi -> {group, black, baseY, angle} group原点=鍵の支点
     let pianoKeyPress = {};    // midi -> 沈み量 0..1
     let pianoKeyEventCache = null, pianoKeyEvents = [];
     function updatePianoKeys(beat, playing) {
@@ -501,10 +502,11 @@
             if (Math.abs(next - cur) > 0.0005 || (target === 0 && next > 0.001)) {
                 pianoKeyPress[midi] = next;
                 const k = pianoKeyMeshes[midi];
-                k.group.position.y = k.baseY - next * (k.black ? 0.005 : 0.006);
+                // 鍵全体の平行移動でなく支点を中心に回転: 手前が沈み奥が僅かに上がる
+                k.group.rotation.x = -next * k.angle;
             } else if (target === 0 && cur !== 0) {
                 pianoKeyPress[midi] = 0;
-                pianoKeyMeshes[midi].group.position.y = pianoKeyMeshes[midi].baseY;
+                pianoKeyMeshes[midi].group.rotation.x = 0;
             }
         }
     }
@@ -628,8 +630,8 @@
     //   long     … ロングトーンの間に相手か前を見る（低）
     //   hand     … 大きな音程跳躍/手の移動の直前に手元を見る（中）
     // イベントが無い時間は A=指板/B=鍵盤（score）と前（forward）で埋める。
-    // B は鍵盤中心: 鍵盤エピソード中は頭のヨーが手の位置（左右移動）に追従し、
-    // 句の頭・入り・ロングトーンで A へ顔を上げる。エピソードは曲・配置・
+    // B は楽譜がないため、開始キューで相手と合わせる時以外は演奏中ずっと
+    // 手元を見る。頭の向きは実行時に手の位置へ追従する。エピソードは曲・配置・
     // 身長から決定的に組み立てる（拍の純粋関数）ので検証できる。
     let GAZE_EPISODES = [[], []]; // [A, B] -> [{start,end,yaw,pitch,type}] (秒, 基準頭姿勢からのオフセット)
     let GAZE_TARGETS = null;      // {aPartner,bPartner,aScore,bKeys,bScore,...} オフセット
@@ -640,7 +642,8 @@
     if (typeof window !== 'undefined') window.__duetIdle = {
         state: () => ({ perfGain: perfGain, playing: isPlayingMusic,
                         armed: musicArmed, cue: cueStartMs >= 0, end: endGazeStartMs >= 0 }) };
-    let gazeHandYawSm = 0;
+    let gazeHandYawSm = 0, gazeHandPitchSm = 0;
+    let gazeHandPrev = { rh: null, lh: null };
     let endGazeStartMs = -1;
     let endBowBaseLocal = null; // 終演弓浮かせの基準腕先位置 (bodyGroup内座標)      // 自然終了した時刻。終演の目配せ＋弓の浮き用
     function gazeHash(a, b) { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); }
@@ -652,7 +655,7 @@
         const d = person.bodyGroup.worldToLocal(targetWorld.clone())
             .sub(person.bodyGroup.worldToLocal(headW.clone()));
         const yaw = gazeClamp(Math.atan2(d.x, d.z), -yawClamp, yawClamp);
-        const pitch = gazeClamp(Math.atan2(-d.y, Math.hypot(d.x, d.z)), -0.45, 0.62);
+        const pitch = gazeClamp(Math.atan2(-d.y, Math.hypot(d.x, d.z)), -0.45, 0.95);
         return { yaw: yaw - baseHead.y, pitch: pitch - baseHead.x };
     }
     function gazeOnsetBeatsIn(evs, b0, b1) {
@@ -727,6 +730,13 @@
             const partner = p === 0 ? GAZE_TARGETS.aPartner : GAZE_TARGETS.bPartner;
             const score = p === 0 ? GAZE_TARGETS.aScore : GAZE_TARGETS.bKeys;
             const forward = p === 0 ? GAZE_TARGETS.aForward : GAZE_TARGETS.bScore;
+            if (p === 1) {
+                // ピアノは楽譜がないので、演奏中は最初から最後まで手元だけを見る。
+                // 相手を見るのは演奏開始前の開始キュー（合わせる瞬間）だけ。
+                GAZE_EPISODES[p] = [{ start: 0, end: totalSec,
+                    yaw: GAZE_TARGETS.bKeys.yaw, pitch: GAZE_TARGETS.bKeys.pitch, type: 'keys' }];
+                continue;
+            }
             const cand = [];
             const pushEv = (t0, t1, type, off, prio) => {
                 if (t1 > 0.2 && t0 < totalSec - 0.15) cand.push({
@@ -737,7 +747,7 @@
             for (const tb of tempoBounds) pushEv(tb - 0.8, tb + 0.8, 'member', partner, 3);
             // 相手の入り（掛け合い）: 自分が忙しくなければ相手の顔を見る
             for (const b of entrances[1 - p]) {
-                if (gazeOnsetBeatsIn(evs, b, b + 2) <= (p === 0 ? 1 : 3))
+                if (gazeOnsetBeatsIn(evs, b, b + 2) <= 1)
                     pushEv(beatToSec(b) - 0.4, beatToSec(b) + 1.1, 'dialogue', partner, 0);
             }
             // 自分の入り: 直前に相手と目を合わせる
@@ -765,7 +775,7 @@
                 }
             }
             // 句の頭（16拍ごと）
-            for (let b = 16; b < DUET_TOTAL_BEATS - 4; b += 16) {
+            for (let b = (p === 0 ? 16 : 32); b < DUET_TOTAL_BEATS - 4; b += (p === 0 ? 16 : 32)) {
                 if (gazeOnsetBeatsIn(evs, b - 1, b + 1) >= 1)
                     pushEv(beatToSec(b) - 0.3, beatToSec(b) + 1.0, 'member', partner, 2);
             }
@@ -775,8 +785,8 @@
                 const nextOnset = i + 1 < evs.length ? beatToSec(evs[i + 1][0]) : totalSec;
                 const sustain = Math.min(en, nextOnset) - s;
                 if ((e[2] >= 3.5 || sustain >= 1.6) && sustain > 1.6 && gazeHash(i + seed, p + 66) < 0.75) {
-                    const toPartner = gazeHash(i + seed, p + 67) < 0.6;
-                    pushEv(s + 0.4, Math.min(s + sustain - 0.2, s + 2.4),
+                    const toPartner = gazeHash(i + seed, p + 67) < (p === 0 ? 0.6 : 0.3);
+                    pushEv(s + 0.4, Math.min(s + sustain - 0.2, s + (p === 0 ? 2.4 : 1.6)),
                         toPartner ? 'member' : 'forward', toPartner ? partner : forward, 2);
                 }
             });
@@ -788,15 +798,15 @@
                 if (accepted.some(a => c.t0 < a.t1 + 0.15 && c.t1 > a.t0 - 0.15)) continue;
                 const isHand = c.type === 'hand' || c.type === 'keys';
                 if (isHand) { if (accepted.some(a => (a.type === 'hand' || a.type === 'keys') && Math.abs(a.t0 - c.t0) < 6)) continue; }
-                else if (accepted.some(a => a.type !== 'hand' && a.type !== 'keys' && Math.abs(a.t0 - c.t0) < 7)) continue;
-                if (c.prio === 2 && accepted.some(a => a.prio === 2 && Math.abs(a.t0 - c.t0) < 13)) continue;
+                else if (accepted.some(a => a.type !== 'hand' && a.type !== 'keys' && Math.abs(a.t0 - c.t0) < (p === 0 ? 7 : 14))) continue;
+                if (c.prio === 2 && accepted.some(a => a.prio === 2 && Math.abs(a.t0 - c.t0) < (p === 0 ? 13 : 26))) continue;
                 accepted.push(c);
             }
             accepted.sort((a, b) => a.t0 - b.t0);
             // イベント間は譜面/楽器（A指板・B鍵盤）と前で埋める（譜面率50〜70%）
             const eps = [];
             let t = 0, k = 0, scoreTime = 0;
-            const scoreTarget = p === 0 ? 0.62 : 0.68;
+            const scoreTarget = p === 0 ? 0.62 : 0.86; // Bは鍵盤・手元を見て俯く時間が大半
             const emit = (t0, t1, type, yaw, pitch) => {
                 if (t1 - t0 > 0.05) {
                     eps.push({ start: t0, end: t1, yaw: yaw, pitch: pitch, type: type });
@@ -806,8 +816,10 @@
             const fillUntil = limit => {
                 while (t < limit - 0.7) {
                     const beat = secToBeat(t);
-                    const wantScore = (!gazeRepetitive(evs, other, beat) || gazeHash(k + seed, 43) < 0.45)
-                        && (scoreTime / Math.max(t, 1) < scoreTarget || gazeHash(k + seed, 31) < 0.12);
+                    const wantScore = p === 1
+                        ? (scoreTime / Math.max(t, 1) < scoreTarget || gazeHash(k + seed, 31) < 0.5)
+                        : (!gazeRepetitive(evs, other, beat) || gazeHash(k + seed, 43) < 0.45)
+                            && (scoreTime / Math.max(t, 1) < scoreTarget || gazeHash(k + seed, 31) < 0.12);
                     let off, type;
                     if (wantScore) {
                         type = p === 0 ? 'score' : 'keys';
@@ -815,7 +827,7 @@
                         off = (p === 0 && gazeHash(k + seed, 17) < 0.35) ? GAZE_TARGETS.aString : score;
                     } else { type = 'forward'; off = forward; }
                     const dh = gazeHash(p * 331 + k + seed, 21);
-                    const end = Math.min(limit, t + (wantScore ? 1.9 + dh * 1.2 : 2.0 + dh * 1.2));
+                    const end = Math.min(limit, t + (p === 1 ? (wantScore ? 2.6 + dh * 1.4 : 1.2 + dh * 0.6) : (wantScore ? 1.9 + dh * 1.2 : 2.0 + dh * 1.2)));
                     emit(t, end, type,
                         off.yaw + (gazeHash(k + seed, 23) - 0.5) * 0.07,
                         off.pitch + (gazeHash(k + seed, 29) - 0.5) * 0.05);
@@ -1306,13 +1318,15 @@
         arm.anchor.position.copy(arm.basePos)
             .addScaledVector(h, (o.dist - 0.29) * 0.10 * o.long);
         arm.anchor.position.y += o.long * 0.012 * (1.5 - o.elbowLevel) / 1.5;
-        // 小さい身長で弓先が腕の届く範囲を超える分は、体を寄せるように肩で補う
+        // 弓先で腕が伸び切る手前から、体を寄せるように肩をなめらかに送る。
+        // 斜め構えでは弓先の握りが遠くなる弦があり、伸び切る所で肘が跳ぶため、
+        // 到達限界の9cm手前から最大5.5cmまで滑らかに補う (小さい身長でも届く)。
         const reachD = grip.distanceTo(arm.anchor.position);
         const reachMax = (arm.upperLen + arm.foreLen) * 0.999;
-        if (reachD > reachMax)
+        const reachShift = 0.055 * smoothStep01((reachD - (reachMax - 0.09)) / 0.09);
+        if (reachShift > 0)
             arm.anchor.position.addScaledVector(
-                grip.clone().sub(arm.anchor.position).normalize(),
-                Math.min(reachD - reachMax, 0.04));
+                grip.clone().sub(arm.anchor.position).normalize(), reachShift);
         const S = arm.anchor.position;
         // 回内・回外は腕メッシュの軸まわりのねじりでは表さない (箱の腕が回って見えるため)。
         // 先弓・圧が強いほど肘を僅かに下げ、弓の傾き (tilt) と接弦点で重さを見せる。
@@ -2939,21 +2953,27 @@
             g.computeVertexNormals();
             return g;
         })();
+        // 鍵の支点 (バランスレール): 前縁から120mm奥・白鍵中心の高さ。
+        // 押下は支点まわりの回転で、手前が白8.4mm/黒約6.3mm沈み、後端は僅かに上がる
+        const KEY_PIVOT_Z = 0.120, KEY_PIVOT_Y = PIANO_HEIGHT - 0.0105;
         for (let midi = PIANO_KEY_LOW; midi <= PIANO_KEY_HIGH; midi++) {
             const isBlack = ![0, 2, 4, 5, 7, 9, 11].includes(midi % 12);
             const g = new THREE.Group();
+            g.position.set(0, KEY_PIVOT_Y, KEY_PIVOT_Z);
             const x = pianoKeyCenterX(midi);
             if (!isBlack) {
                 const k = new THREE.Mesh(whiteGeo, whiteKeyMat);
-                k.position.set(x, PIANO_HEIGHT - 0.0105, 0.075); // 上面=PIANO_HEIGHT、前縁z=0、後端z=0.150
+                k.position.set(x, 0, 0.075 - KEY_PIVOT_Z); // 上面=PIANO_HEIGHT、前縁z=0、後端z=0.150
                 g.add(k);
             } else {
                 const k = new THREE.Mesh(blackGeo, blackKeyMat);
-                k.position.set(x, PIANO_HEIGHT + 0.0125 - 0.0345, 0.101); // 上面=白鍵+12.5mm、前縁z=0.052、後端z=0.150
+                k.position.set(x, PIANO_HEIGHT + 0.0125 - 0.0345 - KEY_PIVOT_Y, 0.101 - KEY_PIVOT_Z); // 上面=白鍵+12.5mm、前縁z=0.052、後端z=0.150
                 g.add(k);
             }
             piano.add(g);
-            pianoKeyMeshes[midi] = { group: g, black: isBlack, baseY: 0 };
+            // 回転角: 前縁の沈みが白8.4mm (支点まで120mm) / 黒6.3mm (支点まで68mm) になる角
+            const angle = isBlack ? Math.asin(0.0063 / 0.068) : Math.asin(0.0084 / 0.120);
+            pianoKeyMeshes[midi] = { group: g, black: isBlack, baseY: KEY_PIVOT_Y, angle: angle };
         }
         piano.position.z += 0.2;
         furnitureGroup.add(piano);
@@ -3076,10 +3096,12 @@
     group.headSphere = head;
     group.headRadius = headH * 0.8;
     group.eyeLocalY = (headH * 0.5) - (headH * 0.3);
+        group.eyeParts = [];
         [-1, 1].forEach(side => {
             const eye = new THREE.Mesh(new THREE.SphereGeometry(headH * 0.12, 12, 12), eyeMat);
             eye.position.set(side * (headH * 0.28), (headH * 0.5) - (headH * 0.3), (headH * 0.7));
             headBox.add(eye);
+            group.eyeParts.push(eye);
         });
         bodyGroup.add(headBox);
         group.headParts = headBox;
@@ -3355,11 +3377,32 @@
         const scroll = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.035, 0.035), darkMat);
         scroll.position.set(0.38, 0.015, 0);
         vg.add(scroll);
-        // バイオリンの位置は肩基準でなく顎基準にする。顎乗せの一点が頭の球の中心から見て常に同じ所 (158cm時の実測比) に来るよう置くので、身長が変わっても首元から外れない
+        // バイオリンの位置は顎基準を土台にしつつ、裏板が肩 (胴体上面の左前寄り) に
+        // ちゃんと乗るよう体側へ少し寄せ、高さは裏板が胴体上面に接する所で決める。
+        // 構えの傾き: 表板は外側へ約11.5°ロールし (弦の面が斜めになる)、
+        // スクロール側は約9.2°下がる。弓・左手・ピチカートの目標は
+        // 楽器ローカル軸 (vRig の X/Y/Z と stringPoint) から導かれるため自動で追従する。
         const headHv = neckH * 2.6;
-        const chinRestW = new THREE.Vector3(-0.02, 0.0225, 0).applyEuler(new THREE.Euler(0, -0.55, -0.10));
-        vg.position.set(headHv * 0.667 - chinRestW.x, torsoH + neckH + headHv * 0.5 - headHv * 0.727 - chinRestW.y, headHv * 0.753 - chinRestW.z);
-        vg.rotation.set(0, -0.55, -0.10);
+        const tiltQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.55, 0))
+            .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.16))
+            .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.20));
+        const chinRestW = new THREE.Vector3(-0.02, 0.0225, 0).applyQuaternion(tiltQ);
+        const pullScale = headHv / 0.2054; // 158cm時の寄せ量を身長比で
+        const vgX = headHv * 0.667 - 0.015 * pullScale - chinRestW.x;
+        const vgZ = headHv * 0.753 - 0.030 * pullScale - chinRestW.z;
+        // 裏板 (ローカル y=-0.0225) のうち胴体上面 (y=torsoH, |x|<=torsoW/2,
+        // |z|<=torsoW/4) の真上に来る部分が、浮かず・めり込まず接する高さを求める
+        let vgY = -Infinity;
+        for (let lx = -0.13; lx <= 0.1701; lx += 0.005) {
+            for (let lz = -0.085; lz <= 0.0851; lz += 0.005) {
+                const p = new THREE.Vector3(lx, -0.0225, lz).applyQuaternion(tiltQ);
+                if (Math.abs(vgX + p.x) <= torsoW * 0.5 && Math.abs(vgZ + p.z) <= torsoW * 0.25)
+                    vgY = Math.max(vgY, torsoH - p.y);
+            }
+        }
+        if (!isFinite(vgY)) vgY = torsoH + neckH + headHv * 0.5 - headHv * 0.727 - chinRestW.y;
+        vg.position.set(vgX, vgY + 0.001, vgZ);
+        vg.quaternion.copy(tiltQ);
         const finger = new THREE.Object3D(); finger.position.set(0.26, -0.008, -0.005); vg.add(finger);
         const string = new THREE.Object3D(); string.position.set(0.02, 0.032, 0); vg.add(string);
         return { group: vg, finger: finger, string: string };
@@ -3417,12 +3460,16 @@
             personA.position.set(-0.98, 0, -0.22);
             personA.rotation.set(0, 1.25, 0);
         }
-        personA.headParts.rotation.set(...(instrumentA === 'flute' ? [0.22, -0.14, 0.04] : [0.22, 0.18, -0.10]));
+        personA.headParts.rotation.set(...(instrumentA === 'flute' ? [0.22, -0.14, 0.04] : [0.22, 0.18, -0.11]));
 
-        // B: ピアノ前に座る
+        // B: ピアノ前に座る。上体は従来のまま、頭を俯かせて下を向く構えを基準にする。
+        // 一人称カメラは頭球表面にあるため、俯きに伴って視点位置も自然に下がる。
+        // 揺れオン/オフともこれが基準。
         personB.position.set(0, 0, pianoBenchZ);
         personB.rotation.set(0, 0, 0);
-        personB.headParts.rotation.set(0.35, 0, 0);
+        // Bは俯いて手元を見るのが基準。俯きは浅め (基準0.72rad + 視点切替時の既定ピッチ-0.24rad)。
+        // 以前の0.82rad/-0.21radから浅くした (ピアノの俯きを浅くして、への調整)
+        personB.headParts.rotation.set(0.72, 0, 0);
         poseHandsOnKeys(personB);
 
         if (instrumentA === 'flute') {
@@ -3478,8 +3525,12 @@
 
         if (personA && personB) {
             personA.headParts.visible = true;
+            // 一人称では頭球表面のカメラ脇に自分の目が映るため、目パーツだけ隠す
+            // (頭・体・手・楽器と、相手の目は従来通り見える)
+            personA.eyeParts.forEach(eye => { eye.visible = (currentView !== 'A'); });
             personA.nameTag.visible = (currentView !== 'A');
             personB.headParts.visible = true;
+            personB.eyeParts.forEach(eye => { eye.visible = (currentView !== 'B'); });
             personB.nameTag.visible = (currentView !== 'B');
         }
 
@@ -3500,6 +3551,8 @@
             aRot: personA.rotation.clone(),
             aBodyRot: personA.bodyGroup.rotation.clone(),
             aBodyY: personA.bodyGroup.position.y,
+            aBodyPos: personA.bodyGroup.position.clone(),
+            bRot: personB.rotation.clone(),
             bBodyRot: personB.bodyGroup.rotation.clone(),
             aHead: personA.headParts.rotation.clone(),
             bHead: personB.headParts.rotation.clone(),
@@ -3593,10 +3646,35 @@
             Math.cos(rotation.y) * Math.cos(_pitch)
         );
         const _camLocal = new THREE.Vector3(0, _centerY, 0).addScaledVector(_dirLocal, _headR);
-        self.headParts.updateWorldMatrix(true, false);
-        camera.position.copy(self.headParts.localToWorld(_camLocal));
-        const _dirWorld = _dirLocal.clone().transformDirection(self.headParts.matrixWorld);
-        camera.lookAt(camera.position.clone().add(_dirWorld));
+        if (!perfBase) {
+            // 基準姿勢がまだ無い間だけ頭の実位置を使う
+            self.headParts.updateWorldMatrix(true, false);
+            camera.position.copy(self.headParts.localToWorld(_camLocal));
+            const _dirWorld = _dirLocal.clone().transformDirection(self.headParts.matrixWorld);
+            camera.lookAt(camera.position.clone().add(_dirWorld));
+        } else {
+            // 基準の頭姿勢 (perfBase) からカメラ行列を組み、体の揺れ・呼吸の成分は入れない。
+            // 目線の向き (Bは手元追従、Aは指板/相手など) とドラッグでの見回しは保ち、
+            // 演奏の動き自体は変えない。Bは俯いて手元を向く。
+            const _isA = currentView === 'A';
+            const _baseHead = _isA ? perfBase.aHead : perfBase.bHead;
+            const _gazeHead = new THREE.Euler(
+                _baseHead.x + (_isA ? gazeApplied.aPitch : gazeApplied.bPitch),
+                _baseHead.y + (_isA ? gazeApplied.aYaw : gazeApplied.bYaw),
+                _baseHead.z, _baseHead.order);
+            const _one = new THREE.Vector3(1, 1, 1);
+            const _baseMatrix = new THREE.Matrix4().compose(
+                    self.position, new THREE.Quaternion().setFromEuler(_isA ? perfBase.aRot : perfBase.bRot), _one)
+                .multiply(new THREE.Matrix4().compose(
+                    _isA ? perfBase.aBodyPos : perfBase.bBodyPos,
+                    new THREE.Quaternion().setFromEuler(_isA ? perfBase.aBodyRot : perfBase.bBodyRot), _one))
+                .multiply(new THREE.Matrix4().compose(
+                    self.headParts.position,
+                    new THREE.Quaternion().setFromEuler(_gazeHead), _one));
+            camera.position.copy(_camLocal.clone().applyMatrix4(_baseMatrix));
+            const _dirWorld = _dirLocal.clone().transformDirection(_baseMatrix);
+            camera.lookAt(camera.position.clone().add(_dirWorld));
+        }
     
     }
 
@@ -3833,18 +3911,29 @@
                 const sec = Math.max(0, Math.min(beatToSec(DUET_TOTAL_BEATS),
                     audioCtx.currentTime - musicStartCtxTime + 0.075));
                 tA = gazeAt(0, sec); tB = gazeAt(1, sec);
-                // B（ピアノ）: 鍵盤を見ている間は頭が手の左右移動に追従する
+                // B（ピアノ）: 演奏中はずっと、自分の手元をちゃんと見る。
+                // 注視点は左右の手の中間を基本に、大きく動いている方の手へ寄せ、
+                // ヨーもピッチもその手の位置から決めて頭ごと追従させる。
                 if (tB.type === 'keys' || tB.type === 'hand') {
-                    let handX = 0, hn = 0;
+                    const handPt = new THREE.Vector3(); let wSum = 0;
                     for (const key of ['rh', 'lh']) {
-                        if (pianoHandPos[key]) { handX += pianoHandPos[key].x; hn++; }
+                        const hp = pianoHandPos[key];
+                        if (!hp) continue;
+                        const moved = gazeHandPrev[key] ? hp.distanceTo(gazeHandPrev[key]) : 0;
+                        gazeHandPrev[key] = hp.clone();
+                        const w = 1 + Math.min(2.5, moved * 220); // 動く手ほど重く
+                        handPt.addScaledVector(hp, w); wSum += w;
                     }
-                    if (hn) handX /= hn;
-                    const wantYaw = gazeClamp(Math.atan2(handX, 0.48), -0.42, 0.42);
-                    gazeHandYawSm += (wantYaw - gazeHandYawSm) * (1 - Math.pow(0.92, motionDtF));
-                    tB = { yaw: gazeHandYawSm - perfBase.bHead.y,
-                           pitch: GAZE_TARGETS.bKeys.pitch + gazeClamp((Math.abs(handX) - 0.15) * 0.10, 0, 0.04),
-                           type: tB.type };
+                    if (wSum > 0) {
+                        handPt.divideScalar(wSum);
+                        const off = gazeOffsetTo(personB, perfBase.bHead, handPt, 0.55);
+                        const kHand = 1 - Math.pow(0.90, motionDtF);
+                        gazeHandYawSm += ((off.yaw + perfBase.bHead.y) - gazeHandYawSm) * kHand;
+                        // 手元は見たまま、頭の俯き自体は手元への角度より0.10rad浅くする
+                        gazeHandPitchSm += ((off.pitch - 0.10) - gazeHandPitchSm) * kHand;
+                        tB = { yaw: gazeHandYawSm - perfBase.bHead.y,
+                               pitch: gazeHandPitchSm, type: tB.type };
+                    }
                 }
                 // 入り直前の目配せ（既存）: 相手方向へブレンドで優先させる
                 [glanceSm, glanceVel] = dampScalar(glanceSm, glanceEnv, glanceVel, 0.10, motionDtSec());
@@ -3852,8 +3941,7 @@
                     const g = glanceSm * 0.65;
                     tA = { yaw: tA.yaw + (GAZE_TARGETS.aPartner.yaw - tA.yaw) * g,
                            pitch: tA.pitch + (GAZE_TARGETS.aPartner.pitch - tA.pitch) * g, type: tA.type };
-                    tB = { yaw: tB.yaw + (GAZE_TARGETS.bPartner.yaw - tB.yaw) * g,
-                           pitch: tB.pitch + (GAZE_TARGETS.bPartner.pitch - tB.pitch) * g, type: tB.type };
+                    // Bは開始キュー以外で相手を見ないため、入り直前の目配せでも手元のまま。
                 }
             } else if (cueStartMs >= 0 && GAZE_TARGETS) {
                 // 開始キュー: 二人が目を合わせ、Aの小さなうなずきで入る
@@ -3875,8 +3963,8 @@
                     endEnv = Math.sin(Math.PI * Math.min(1, t / 0.85));
                     tA = { yaw: GAZE_TARGETS.aPartner.yaw * endEnv,
                            pitch: GAZE_TARGETS.aPartner.pitch * endEnv };
-                    tB = { yaw: GAZE_TARGETS.bPartner.yaw * endEnv,
-                           pitch: GAZE_TARGETS.bPartner.pitch * endEnv };
+                    // Bは終演でも手元向きの基準姿勢へ戻る（相手を見るのは開始キューだけ）。
+                    tB = { yaw: 0, pitch: 0 };
                 }
             }
             if (isPlayingMusic && audioCtx) {
@@ -3887,7 +3975,7 @@
             gazeApplied.aYaw += (gazeClamp(tA.yaw, -0.55, 0.55) - gazeApplied.aYaw) * GL;
             gazeApplied.aPitch += (gazeClamp(tA.pitch, -0.32, 0.34) - gazeApplied.aPitch) * GL;
             gazeApplied.bYaw += (gazeClamp(tB.yaw, -0.80, 0.80) - gazeApplied.bYaw) * GL;
-            gazeApplied.bPitch += (gazeClamp(tB.pitch, -0.60, 0.32) - gazeApplied.bPitch) * GL;
+            gazeApplied.bPitch += (gazeClamp(tB.pitch, -1.00, 0.35) - gazeApplied.bPitch) * GL;
             personA.headParts.rotation.y += gazeApplied.aYaw;
             personA.headParts.rotation.x += gazeApplied.aPitch;
             // フルート: 目配せで頭が向いた分、管と腕も口元を軸に追従させる
@@ -4128,10 +4216,12 @@
     function switchView() {
         const order = ['3rd', 'A3', 'A', 'B3', 'B'];
         currentView = order[(order.indexOf(currentView) + 1) % order.length];
-        // 一人称はドラッグ回転0、三人称系は各視点の初期アングルと距離に戻す
+        // 一人称はドラッグ回転0 (Bだけ鍵盤が画面下半分に見える既定ピッチ)、
+        // 三人称系は各視点の初期アングルと距離に戻す
         if (currentView === '3rd') { rotation.x = 0.15; rotation.y = 2.20; camDist = 2.6; }
         else if (currentView === 'A3') { rotation.x = 0.12; rotation.y = -2.29; camDist = 2.1; }
         else if (currentView === 'B3') { rotation.x = 0.18; rotation.y = -2.59; camDist = 2.3; }
+        else if (currentView === 'B') { rotation.x = -0.24; rotation.y = 0; }
         else { rotation.x = 0; rotation.y = 0; }
         if (camera) {
             camera.fov = 50;
