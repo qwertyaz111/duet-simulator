@@ -429,7 +429,7 @@
     let scene, camera, renderer, clock;
     let personA, personB, furnitureGroup, stageGroup;
     let currentView = '3rd';
-    // 一人称視点は常に揺れなし (安定) で固定。演奏の動き自体はそのまま。
+    // 一人称視点は演奏の動き (体の揺れ・呼吸・フレーズの同調) に追従する。
     let rotation = { x: 0.15, y: 2.20 }, camDist = 2.6, isDragging = false, previousTouch = null;
 
     const CHAIR_HEIGHT = 0.42;
@@ -3464,7 +3464,6 @@
 
         // B: ピアノ前に座る。上体は従来のまま、頭を俯かせて下を向く構えを基準にする。
         // 一人称カメラは頭球表面にあるため、俯きに伴って視点位置も自然に下がる。
-        // 揺れオン/オフともこれが基準。
         personB.position.set(0, 0, pianoBenchZ);
         personB.rotation.set(0, 0, 0);
         // Bは俯いて手元を見るのが基準。俯きは浅め (基準0.72rad + 視点切替時の既定ピッチ-0.24rad)。
@@ -3646,35 +3645,12 @@
             Math.cos(rotation.y) * Math.cos(_pitch)
         );
         const _camLocal = new THREE.Vector3(0, _centerY, 0).addScaledVector(_dirLocal, _headR);
-        if (!perfBase) {
-            // 基準姿勢がまだ無い間だけ頭の実位置を使う
-            self.headParts.updateWorldMatrix(true, false);
-            camera.position.copy(self.headParts.localToWorld(_camLocal));
-            const _dirWorld = _dirLocal.clone().transformDirection(self.headParts.matrixWorld);
-            camera.lookAt(camera.position.clone().add(_dirWorld));
-        } else {
-            // 基準の頭姿勢 (perfBase) からカメラ行列を組み、体の揺れ・呼吸の成分は入れない。
-            // 目線の向き (Bは手元追従、Aは指板/相手など) とドラッグでの見回しは保ち、
-            // 演奏の動き自体は変えない。Bは俯いて手元を向く。
-            const _isA = currentView === 'A';
-            const _baseHead = _isA ? perfBase.aHead : perfBase.bHead;
-            const _gazeHead = new THREE.Euler(
-                _baseHead.x + (_isA ? gazeApplied.aPitch : gazeApplied.bPitch),
-                _baseHead.y + (_isA ? gazeApplied.aYaw : gazeApplied.bYaw),
-                _baseHead.z, _baseHead.order);
-            const _one = new THREE.Vector3(1, 1, 1);
-            const _baseMatrix = new THREE.Matrix4().compose(
-                    self.position, new THREE.Quaternion().setFromEuler(_isA ? perfBase.aRot : perfBase.bRot), _one)
-                .multiply(new THREE.Matrix4().compose(
-                    _isA ? perfBase.aBodyPos : perfBase.bBodyPos,
-                    new THREE.Quaternion().setFromEuler(_isA ? perfBase.aBodyRot : perfBase.bBodyRot), _one))
-                .multiply(new THREE.Matrix4().compose(
-                    self.headParts.position,
-                    new THREE.Quaternion().setFromEuler(_gazeHead), _one));
-            camera.position.copy(_camLocal.clone().applyMatrix4(_baseMatrix));
-            const _dirWorld = _dirLocal.clone().transformDirection(_baseMatrix);
-            camera.lookAt(camera.position.clone().add(_dirWorld));
-        }
+        // 頭の実姿勢からカメラを組む: 体の揺れ・呼吸・フレーズの同調と目線
+        // (Bは手元追従、Aは指板/相手など) に一人称視点も引っ張られる。
+        self.headParts.updateWorldMatrix(true, false);
+        camera.position.copy(self.headParts.localToWorld(_camLocal));
+        const _dirWorld = _dirLocal.clone().transformDirection(self.headParts.matrixWorld);
+        camera.lookAt(camera.position.clone().add(_dirWorld));
     
     }
 
