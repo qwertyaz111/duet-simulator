@@ -521,7 +521,7 @@
 
     let PEDAL_SEGMENTS = [], PEDAL_CHANGES = [];
     function pianoLayoutForHeight(heightCm) {
-        const h = Math.max(0.8, Math.min(2.4, (parseFloat(heightCm) || 171.5) * 0.01));
+        const h = Math.max(0.8, Math.min(2.4, (parseFloat(heightCm) || 171.5) * 0.01)) / 1.039; // 身体寸法の基準はmodelH（頭頂=入力身長）
         return {
             h: h,
             seatY: Math.max(0.40, Math.min(0.54, 0.03 + 0.2485 * h)),
@@ -3066,7 +3066,7 @@
 
     function createMannequin(color, heightCm, gender, name, role, standing) {
         const group = new THREE.Group();
-        const h = heightCm * 0.01;
+        const h = heightCm * 0.01 / 1.039; // modelH: 頭球の頭頂が入力身長に一致する基準
         const bodyMat = new THREE.MeshPhongMaterial({ color: color, transparent: true, opacity: 0.85 });
         const eyeMat = new THREE.MeshBasicMaterial({ color: 0x222222 });
 
@@ -3473,7 +3473,7 @@
 
         if (instrumentA === 'flute') {
             // フルートをAの bodyGroup へ (口元から右側へ水平に構える)
-            const flute = createFlute(personA.userData.torsoW, (hA * 0.01) * 0.37, (hA * 0.01) * 0.104);
+            const flute = createFlute(personA.userData.torsoW, (hA * 0.01 / 1.039) * 0.37, (hA * 0.01 / 1.039) * 0.104);
             personA.bodyGroup.add(flute.group);
             fluteGroupRef = flute.group;
             fluteBaseRot = flute.group.rotation.clone();
@@ -3492,7 +3492,7 @@
             stageGroup.updateMatrixWorld(true);
         } else {
         // バイオリンをAの bodyGroup へ
-        const hAm = hA * 0.01;
+        const hAm = hA * 0.01 / 1.039; // modelH基準（バイオリンの肩・顎への配置用）
         const violin = createViolin(personA.userData.torsoW, hAm * 0.37, hAm * 0.05);
         personA.bodyGroup.add(violin.group);
         violinGroupRef = violin.group;
