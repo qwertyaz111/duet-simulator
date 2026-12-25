@@ -242,7 +242,7 @@
         </div>
 
         <div class="input-group group-layout">
-            <div class="input-item" style="margin-bottom: 8px;">
+            <div class="input-item" id="instrument-setting" style="margin-bottom: 8px;">
                 <span class="hint">Aの楽器</span>
                 <div class="radio-switch">
                     <input type="radio" id="inst-violin" name="instrumentA" value="violin" checked onchange="changeInstrument()">
@@ -727,7 +727,7 @@
     let fluteSwayT = 0.05, fluteSwaySm = 0, lastFluteIdx = -1, fluteBob = 0;
     let violinFingerLocal = null;
     let perfBase = null;
-    let perfState = { waistX: 0, waistZ: 0, waistY: 0, bx: 0, bz: 0, bhx: 0, by: 0, bhy: 0 };
+    let perfState = { waistX: 0, waistZ: 0, waistY: 0, bx: 0, bz: 0, bhx: 0, by: 0, bhy: 0, crouchA: 0, aShiftX: 0, aShiftZ: 0, bShiftX: 0, bShiftY: 0, bShiftZ: 0 };
     let bodySwayNow = { waistX: 0, waistZ: 0, waistY: 0, shiftX: 0, shiftZ: 0, crouch: 0 };
     if (typeof window !== 'undefined') window.__duetBodySway = () => bodySwayNow;
     // 左手の和音が切り替わった瞬間に立つアクセント (体の沈み込み・うなずき用)
@@ -1472,6 +1472,97 @@
                  prog: clamp01((beat - p.start) / len), remain: p.end - beat };
     }
 
+    // ===== 腕以外の体の動き (バイオリン/フルート共通) =====
+    // 足は床に置いたまま、骨盤の体重移動 → 胴 → 楽器の順に付いてくる。音ごとには揺らさず、フレーズ単位で動く
+    let bodyPlan = null, bodyPlanNotes = null;
+    const aShiftVel = { x: 0, z: 0 };
+    function buildBodyPlan() {
+        const list = []; let p = null;
+        for (const n of VIOLIN_NOTES) {
+            const gap = p ? n.onset - p.end : Infinity;
+            if (!p || gap >= 0.5 || n.onset - p.start >= BOW_BEATS_PER_BAR * 4 - 1e-6) {
+                // 合図の大きさ: 曲頭と長い休み明けは大きく、短いブレスは中、切れ目なしの区切りは小
+                p = { start: n.onset, end: n.onset + n.dur, peak: n.onset, top: -1,
+                      cue: gap >= 1.5 ? 1 : gap >= 0.5 ? 0.65 : 0.3, side: list.length % 2 ? -1 : 1 };
+                list.push(p);
+            }
+            p.end = Math.max(p.end, n.onset + n.dur);
+            const score = (n.dyn ?? 0.55) + (n.midi - 55) * 0.004;
+            if (score > p.top) { p.top = score; p.peak = n.onset + n.dur / 2; }
+        }
+        for (const q of list) {
+            q.t0 = beatToSec(q.start); q.t1 = beatToSec(q.end);
+            const len = Math.max(0.5, q.t1 - q.t0);
+            q.tp = Math.max(q.t0 + len * 0.3, Math.min(q.t0 + len * 0.75, beatToSec(q.peak)));
+            q.weight = 0.4 + 0.6 * clamp01(q.top);
+        }
+        return list;
+    }
+    function bodyMotionAt(beat) {
+        if (bodyPlanNotes !== VIOLIN_NOTES) { bodyPlanNotes = VIOLIN_NOTES; bodyPlan = buildBodyPlan(); }
+        const out = { sway: 0, lean: 0, lift: 0, settle: 0, pulse: 0, index: -1 };
+        if (!bodyPlan.length) return out;
+        const sec = beatToSec(beat), LEAD = 0.6;
+        let i = 0;
+        while (bodyPlan[i + 1] && bodyPlan[i + 1].t0 - LEAD <= sec) i++;
+        const p = bodyPlan[i], prev = bodyPlan[i - 1];
+        out.index = i;
+        // 体重移動: 入りの合図と一緒に反対の足へ移り、長い句では中央へ少し戻る
+        const len = Math.max(0.5, p.t1 - p.t0);
+        const T = Math.max(0.9, Math.min(2.6, 0.7 * len));
+        const amp = q => q ? q.side * (0.5 + 0.5 * q.weight) * (1 - 0.45 * smoothStep01((sec - q.t0 - 2) / 4)) : 0;
+        const k = smoothStep01((sec - (p.t0 - LEAD)) / T);
+        out.sway = amp(prev) * (1 - k) + amp(p) * k;
+        // 前への乗り: 句の山へ向かって入り、終わりで抜ける
+        const env = sec < p.t0 ? 0 : sec < p.tp ? smoothStep01((sec - p.t0) / (p.tp - p.t0))
+                  : 1 - smoothStep01((sec - p.tp) / Math.max(0.3, p.t1 - p.tp));
+        out.lean = env * p.weight;
+        // 入りの前に吸いながら伸び上がり、音が出たら膝で受ける
+        for (const q of [p, bodyPlan[i + 1]]) {
+            if (!q) continue;
+            const d = sec - q.t0;
+            if (d > -LEAD && d < 0) out.lift = Math.max(out.lift, q.cue * smoothStep01((d + LEAD) / LEAD));
+            else if (d >= 0 && d < 0.5) out.lift = Math.max(out.lift, q.cue * (1 - smoothStep01(d / 0.5)));
+            if (d > 0.05 && d < 0.75) out.settle = Math.max(out.settle, q.cue * Math.sin(Math.PI * (d - 0.05) / 0.7));
+        }
+        // 拍節感: 強い所の小節頭だけ、ごく小さく
+        const bar = Math.floor(beat / BOW_BEATS_PER_BAR + 1e-6) * BOW_BEATS_PER_BAR;
+        const dBar = sec - beatToSec(bar);
+        if (dBar >= 0 && dBar < 0.4 && sec >= p.t0 && sec < p.t1)
+            out.pulse = Math.sin(Math.PI * dBar / 0.4) * clamp01((p.top - 0.5) * 2.5);
+        return out;
+    }
+    // 立ち脚: 足は肩幅に開き左足をやや前へ。腰が動いても足の位置は床に固定し、膝で吸収する
+    const STANCE = { width: 1.5, leftZ: 0.045, rightZ: -0.025 };
+    const stanceFoot = leg => new THREE.Vector3(leg.hx * STANCE.width, 0, leg.side > 0 ? STANCE.leftZ : STANCE.rightZ);
+    function stanceHipLimit(person, pos, quat) {
+        const L = person.userData.legH; let y = pos.y;
+        for (const leg of person.legs) {
+            const h = new THREE.Vector3(leg.hx, 0, 0).applyQuaternion(quat), f = stanceFoot(leg);
+            const dx = pos.x + h.x - f.x, dz = pos.z + h.z - f.z;
+            y = Math.min(y, Math.sqrt(Math.max(0, L * L - dx * dx - dz * dz)) - h.y);
+        }
+        return y;
+    }
+    function poseStanceLeg(person, leg, pos, qi) {
+        const H = new THREE.Vector3(leg.hx, 0, 0);
+        const F = stanceFoot(leg).sub(pos).applyQuaternion(qi);
+        const d = new THREE.Vector3().subVectors(F, H);
+        const rawD = d.length(), dir = d.normalize();
+        let a = leg.L1, h = 0;
+        if (rawD < leg.L1 + leg.L2) {
+            a = (leg.L1 * leg.L1 - leg.L2 * leg.L2 + rawD * rawD) / (2 * rawD);
+            h = Math.sqrt(Math.max(0, leg.L1 * leg.L1 - a * a));
+        }
+        const perp = new THREE.Vector3(0, 0, 1).addScaledVector(dir, -dir.z).normalize();
+        const K = H.clone().addScaledVector(dir, a).addScaledVector(perp, h);
+        const down = new THREE.Vector3(0, -1, 0);
+        leg.thigh.position.copy(H).add(K).multiplyScalar(0.5);
+        leg.thigh.quaternion.setFromUnitVectors(down, K.clone().sub(H).normalize());
+        leg.shin.position.copy(K).add(F).multiplyScalar(0.5);
+        leg.shin.quaternion.setFromUnitVectors(down, F.clone().sub(K).normalize());
+    }
+
     // ----- 弓の造形はいつもの棒だけ (手・指はマネキンのまま) -----
     function createBowRig(person, violinGroup, color) {
         const bg = person.bodyGroup;
@@ -2008,6 +2099,7 @@
                         if (!musicArmed || isPlayingMusic) return;
                         musicArmed = false;
                         isPlayingMusic = true;
+                        updateInstrumentLock();
                         if (audioCtx && audioCtx.state !== 'running') audioCtx.resume();
                         const btn = document.getElementById('btn-play-music');
                         if (btn) btn.innerText = "🛑 演奏を停止する";
@@ -2604,8 +2696,20 @@
         const btn = document.getElementById('btn-play-music');
         if (btn) btn.innerText = currentSongKey ? SONGS[currentSongKey].label : '曲なし';
     }
+    // 演奏の予約中〜演奏中はAの楽器 (バイオリン/フルート) を切り替えられないよう
+    // グレーアウトする (ピアノ蓋のグレーアウトと同じ形)
+    function updateInstrumentLock() {
+        const locked = isPlayingMusic || musicArmed || !!musicStartTimer;
+        document.querySelectorAll('input[name="instrumentA"]').forEach(el => { el.disabled = locked; });
+        const instSetting = document.getElementById('instrument-setting');
+        if (instSetting) instSetting.classList.toggle('disabled', locked);
+    }
     function changeInstrument() {
-        if (isPlayingMusic || musicArmed || musicStartTimer) stopPianoMusic();
+        if (isPlayingMusic || musicArmed || musicStartTimer) {
+            // 演奏中は切り替え不可: 選択を今の楽器に戻すだけ (演奏は止めない)
+            document.querySelectorAll('input[name="instrumentA"]').forEach(el => { el.checked = (el.value === instrumentA); });
+            return;
+        }
         updateScene();
         buildSong(document.getElementById('songSelect').value);
     }
@@ -3074,6 +3178,7 @@
                 });
             }
         }
+        updateInstrumentLock();
     }
 
     function stopPianoMusic(naturalEnd) {
@@ -3116,6 +3221,7 @@
             btn.innerText = currentSongKey ? SONGS[currentSongKey].label : '曲なし';
             btn.classList.remove('playing');
         }
+        updateInstrumentLock();
     }
 
     // 名前ラベルは横画面基準の大きさ (1.5m) のままだと縦画面で巨大化して重なるため、
@@ -3168,6 +3274,21 @@
                 for (let k = 0; k < pi.length; k++) pos[k] = pi[k] / 16000;
                 for (let k = 0; k < cb.length; k++) col[k] = cb[k] / 255;
                 let posA = pos, colA = col;
+                if (part.name === 'metal') {
+                    // 金属部品の橙寄りの金色を、アップライトの真鍮色に統一する
+                    // (車輪・ペダル棒・中のフレームまで全部)。
+                    for (let k = 0; k < col.length; k += 3) {
+                        if (Math.abs(col[k] - 0xd6 / 255) < 0.01 &&
+                            Math.abs(col[k+1] - 0x6b / 255) < 0.01 &&
+                            Math.abs(col[k+2] - 0x23 / 255) < 0.01) {
+                            // 頂点カラーは色変換されないため、真鍮色を
+                            // リニア値に直してペダルの素材色と見た目を揃える
+                            col[k] = 0.521;
+                            col[k+1] = 0.3231;
+                            col[k+2] = 0.0704;
+                        }
+                    }
+                }
                 if (part.name === 'body') {
                     // 突き上げ棒は蓋の開閉に合わせて別部品で置くため、本体から外す
                     const keepP = [], keepC = [];
@@ -3177,7 +3298,21 @@
                             const x = pos[t+v*3], y = pos[t+v*3+1], z = pos[t+v*3+2];
                             if (x > 0.37 && x < 0.41 && z > 0.40 && z < 0.44 && y > 0.9) isStick = true;
                         }
-                        if (!isStick) {
+                        // ペダルの曲がった柱と台座は外し、まっすぐな柱と
+                        // 台座を別部品で置く
+                        let isLyrePost = true;
+                        for (let v = 0; v < 3; v++) {
+                            const x = pos[t+v*3], y = pos[t+v*3+1], z = pos[t+v*3+2];
+                            if (Math.abs(x) >= 0.25 || y >= 0.67 || z <= 0.55 || z >= 0.9) isLyrePost = false;
+                        }
+                        // ペダル台座から本体下面への斜め支えは一枚板で
+                        // 角度により消えて見えるため外し、丸棒で置き換える
+                        let isLyreBrace = true;
+                        for (let v = 0; v < 3; v++) {
+                            const x = pos[t+v*3];
+                            if (Math.abs(x - 0.005) >= 0.001) isLyreBrace = false;
+                        }
+                        if (!isStick && !isLyrePost && !isLyreBrace) {
                             for (let k = 0; k < 9; k++) { keepP.push(pos[t+k]); keepC.push(col[t+k]); }
                         }
                     }
@@ -3191,7 +3326,7 @@
             });
         }
         const mats = [new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 42 }),
-                      new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 70 })];
+                      new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 85 })];
         const part = polyforkPianoGeos[name];
         return new THREE.Mesh(part.geo, mats[part.mat]);
     }
@@ -3213,7 +3348,7 @@
         const pianoType = (document.querySelector('input[name="pianoType"]:checked') || {}).value || 'grand';
         if (pianoType === 'upright') {
         sustainPedalDir = -1; // アップライトのペダルはつま先が-z側
-        const blackPianoMat = new THREE.MeshPhongMaterial({ color: 0x17181a, shininess: 62 });
+        const blackPianoMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // グランドピアノ本体と同じ色・艶
         const whiteKeyMat = new THREE.MeshPhongMaterial({ color: 0xf5f2ea, shininess: 55 });
         const blackKeyMat = new THREE.MeshPhongMaterial({ color: 0x0f1013, shininess: 78 }); // 黒鍵は僅かに濃く艶あり
         // 本体寸法: 横幅1.55m (天板左右端)・高さ1.31m (天板上端)・奥行0.61m
@@ -3221,7 +3356,7 @@
         // 鍵盤上面の高さ・鍵盤と手の位置は従来のまま。天板・飾り枠・
         // 下前板・トゥブロック・キャスター)。鍵盤1.227m+両側チーク。
         const upright = new THREE.Group();
-        const innerPianoMat = new THREE.MeshPhongMaterial({ color: 0x101114, shininess: 25 }); // 凹み・スリットだけ僅かに暗く
+        const innerPianoMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // 本体と同じ色・艶
         const addPianoBox = (w, h, d, x, y, z, mat) => {
             const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat || blackPianoMat);
             m.position.set(x, y, z);
@@ -3310,8 +3445,8 @@
             });
         });
         // 上前板・下前板とも飾り枠・内板の模様を付けず、平らな面にする
-        const keybed = new THREE.Mesh(new THREE.BoxGeometry(1.520, 0.055, 0.270), blackPianoMat); // 側面x=±0.760で側板・チークと面一
-        keybed.position.set(0, PIANO_HEIGHT - 0.0495, 0.120); // 上面y=0.708、後端z=0.255は箱・側板へ差し込んで接続 (隙間を作らない)
+        const keybed = new THREE.Mesh(new THREE.BoxGeometry(1.520, 0.072, 0.270), blackPianoMat); // 側面x=±0.760で側板・チークと面一
+        keybed.position.set(0, 0.676, 0.120); // 上面y=0.712・下面y=0.640でグランドのキーベッドと高さを揃える。後端z=0.255は箱・側板へ差し込んで接続 (隙間を作らない)
         upright.add(keybed);
         // 鍵盤棚の支え: 両端の前脚。細い棒+横桟の額縁形をやめ、トゥブロック・
         // 外側面がチーク・側板と面一になる位置に置いた、少しテーパーの柱にする。
@@ -3350,7 +3485,7 @@
         // (z=-0.015)。白鍵前端 (z=0) はその15mm奥で、段差は意図的に見える。
         // 下面は鍵盤棚上面と同値にして隙間の線を作らず、外側面は鍵盤棚側面と
         // 面一 (x=±0.760) で同じ黒のため側面が一枚に見える。
-        const cheekMat = new THREE.MeshPhongMaterial({ color: 0x17181a, shininess: 62, side: THREE.DoubleSide });
+        const cheekMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42, side: THREE.DoubleSide }); // 本体・グランドピアノと同じ色・艶
         const addCheekBlock = sx => {
             const yBot = (PIANO_HEIGHT - 0.0495) + 0.0275 - 0.002; // 鍵盤棚へ2mm差し込んで接続
             const zRear = 0.255, zFront = -0.015, R = 0.048;
@@ -3566,17 +3701,14 @@
             slot.position.set(x, 0.070, 0.459); // 台座前面から1mmだけ出す暗い出口 (下端y=0.0525で底面より下へ出さない)
             lyre.add(slot);
             const pivot = new THREE.Group();
-            pivot.position.set(x, 0.068, 0.47); // 付け根は台座の中
-            // ペダルは水平に。レバー後端は台座・下前板の中まで差し込んで
-            // 本体にくっつけ、前に出るのは台座前面 (z=0.455) から約10cm。
-            // レバーと踏み面は上面 (y=0.065) と厚みを揃え、レバーを踏み面の
-            // 後端 (local z=-0.070) で止めて、重なりによる段差を作らない
-            const lever = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.014, 0.095), brassMat);
-            lever.position.set(0, -0.010, -0.0225);
-            pivot.add(lever);
-            const toePad = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.014, 0.045), brassMat);
-            toePad.position.set(0, -0.010, -0.0925);
-            pivot.add(toePad);
+            pivot.position.set(x, 0.066, 0.47); // 付け根は台座の中、高さはグランドと同じ
+            // ペダルそのものはグランドピアノの造形・色をそのまま移植し、
+            // つま先が奏者側 (-z) を向くよう反転する。つま先z≈0.355。
+            const pedalMesh = polyforkPianoMesh('pedal');
+            pedalMesh.rotation.y = Math.PI;
+            // 形はグランド、色はアップライトの真鍮色に統一
+            pedalMesh.material = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
+            pivot.add(pedalMesh);
             pivot.rotation.x = 0; // 水平
             lyre.add(pivot);
             if (x === -0.06) sustainPedal = pivot;
@@ -3593,6 +3725,42 @@
         const grand = new THREE.Group();
         grand.add(polyforkPianoMesh('body'));
         grand.add(polyforkPianoMesh('metal'));
+        // ペダルの柱と台座: 曲がったモデル側をまっすぐな形に置き換える
+        const lyreMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 });
+        [-1, 1].forEach(sx => {
+            const lyrePost = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.600, 0.045), lyreMat);
+            lyrePost.position.set(sx * 0.115, 0.360, 0.720);
+            grand.add(lyrePost);
+        });
+        const lyreBase = new THREE.Mesh(new THREE.BoxGeometry(0.300, 0.055, 0.110), lyreMat);
+        lyreBase.position.set(0, 0.0575, 0.720);
+        grand.add(lyreBase);
+        // 真鍮のペダル棒はモデル側が上下とも少し短く浮いて見えるため、
+        // 台座から本体下面まで同じ真鍮色の棒でつなぐ
+        [-0.05, 0, 0.05].forEach(x => {
+            const rod = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.610, 0.010),
+                new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 }));
+            rod.position.set(x, 0.365, 0.7225);
+            grand.add(rod);
+        });
+        // 台座から本体下面への斜め支え (丸棒)
+        (() => {
+            const a = new THREE.Vector3(0, 0.085, 0.680);
+            const b = new THREE.Vector3(0, 0.660, 0.300);
+            const dir = new THREE.Vector3().subVectors(b, a);
+            const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, dir.length(), 10),
+                new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }));
+            brace.position.copy(a.clone().add(b).multiplyScalar(0.5));
+            brace.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+            grand.add(brace);
+        })();
+        // キーベッド前部: チーク下面 (y=0.66) と鍵下の前桟の間に段差の
+        // 隙間が見えたため、鍵盤下を全幅のキーベッドで塞ぐ。側面はチーク
+        // 外側 (x=±0.775)・前面は前桟 (z=1.10) と面一、下面y=0.64。
+        const keybedApron = new THREE.Mesh(new THREE.BoxGeometry(1.550, 0.072, 0.260),
+            new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }));
+        keybedApron.position.set(0, 0.676, 0.970);
+        grand.add(keybedApron);
         // 譜面台 (モデル側の可動部品の初期位置)
         const musicDesk = new THREE.Group();
         musicDesk.position.set(0, 0.998, 0.690);
@@ -3628,12 +3796,15 @@
         // ペダル3本 (モデル側の可動部品)。右ペダル (モデルx=+0.075、回転後は
         // ワールドx=-0.075) がサステインで、和声に合わせて踏み込む。
         sustainPedal = null;
-        [-0.075, 0, 0.075].forEach(x => {
+        [-0.06, 0, 0.06].forEach(x => {
             const pivot = new THREE.Group();
             pivot.position.set(x, 0.066, 0.770);
-            pivot.add(polyforkPianoMesh('pedal'));
+            const pedalMesh = polyforkPianoMesh('pedal');
+            // 形はグランド、色はアップライトの真鍮色に統一
+            pedalMesh.material = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
+            pivot.add(pedalMesh);
             grand.add(pivot);
-            if (x === 0.075) sustainPedal = pivot;
+            if (x === 0.06) sustainPedal = pivot; // 回転後はワールドx=-0.06で右足に一致
         });
         // 鍵盤蓋前面中央のロゴ: Canvasテクスチャの平面を、Polyforkモデルの
         // 鍵盤蓋前面 (モデル座標 z=0.905、y=0.75〜0.835) から1mm浮かせて置く。
@@ -3775,7 +3946,7 @@
         // 座面だけがラック式昇降機構で上下する (座面高はベンチと同じ式で40〜54cm)。
         const bench = new THREE.Group();
         const cushionMat = new THREE.MeshPhongMaterial({ color: 0x5a1f2b, shininess: 38 }); // ワインレッドの座面
-        const benchWoodMat = new THREE.MeshPhongMaterial({ color: 0x17130f, shininess: 55 });
+        const benchWoodMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // ピアノ本体と同じ色・艶
         const addBenchBox = (w, h, d, x, y, z, mat, rz = 0, rx = 0) => {
             const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
             m.position.set(x, y, z); m.rotation.z = rz; m.rotation.x = rx; bench.add(m); return m;
@@ -3852,7 +4023,7 @@
         // 脚は角材テーパーで僅かに外開き (現行版のまま)、横貫なし。
         const bench = new THREE.Group();
         const cushionMat = new THREE.MeshPhongMaterial({ color: 0x1e1e20, shininess: 38 });
-        const benchWoodMat = new THREE.MeshPhongMaterial({ color: 0x17130f, shininess: 55 });
+        const benchWoodMat = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // ピアノ本体と同じ色・艶
         const addBenchBox = (w, h, d, x, y, z, mat, rx = 0) => {
             const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
             m.position.set(x, y, z); m.rotation.x = rx; bench.add(m); return m;
@@ -3871,7 +4042,7 @@
             leg.rotateY(Math.PI / 4);
             bench.add(leg);
             const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.022, 0.010, 14),
-                new THREE.MeshPhongMaterial({ color: 0x0d0d0d }));
+                new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 })); // ピアノ本体と同じ色・艶
             pad.position.set(bottom.x, 0.006, bottom.z);
             bench.add(pad);
         });
@@ -3938,7 +4109,7 @@
             // 高さが上がると箱と下側の台の間に隙間が見えるシンプルな形。
             const H = layout.auxH;
             const aux = new THREE.Group();
-            const auxWood = new THREE.MeshPhongMaterial({ color: 0x1d1d20, shininess: 35 });
+            const auxWood = new THREE.MeshPhongMaterial({ color: 0x262325, shininess: 42 }); // ピアノ本体と同じ色・艶
             const auxDark = new THREE.MeshPhongMaterial({ color: 0x101012, shininess: 20 });
             // いつものペダルの真鍮 (アップライトのペダルと同じ)
             const auxBrass = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
@@ -3979,13 +4150,14 @@
                 // 縦板前面のペダル出口 (暗いスリット)
                 addAuxBox(0.040, 0.052, 0.006, px, topY + 0.037, 0.403, auxDark);
                 const pivot = new THREE.Group();
-                pivot.position.set(px, topY + 0.040, 0.425);
-                const lever = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.009, 0.145), auxBrass);
-                lever.position.set(0, 0, -0.068);
-                pivot.add(lever);
-                const toePad = new THREE.Mesh(new THREE.BoxGeometry(0.050, 0.012, 0.070), auxBrass);
-                toePad.position.set(0, 0.001, -0.130);
-                pivot.add(toePad);
+                pivot.position.set(px, topY + 0.034, 0.425);
+                // ペダルそのものはグランドピアノの造形・色をそのまま移植し、
+                // つま先が奏者側 (-z) を向くよう反転する。つま先z≈0.310。
+                const pedalMesh = polyforkPianoMesh('pedal');
+                pedalMesh.rotation.y = Math.PI;
+                // 形はグランド、色はアップライトの真鍮色に統一
+                pedalMesh.material = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
+                pivot.add(pedalMesh);
                 aux.add(pivot);
                 // パッドの下近くの押し棒: 天板へ入り、踏むと下がる。
                 const push = new THREE.Mesh(
@@ -4612,7 +4784,7 @@
             bHead: personB.headParts.rotation.clone(),
             bBodyPos: personB.bodyGroup.position.clone()
         };
-        perfState = { waistX: 0, waistZ: 0, waistY: 0, bx: 0, bz: 0, bhx: 0, by: 0, bhy: 0, crouchA: 0, bShiftX: 0, bShiftY: 0, bShiftZ: 0 };
+        perfState = { waistX: 0, waistZ: 0, waistY: 0, bx: 0, bz: 0, bhx: 0, by: 0, bhy: 0, crouchA: 0, aShiftX: 0, aShiftZ: 0, bShiftX: 0, bShiftY: 0, bShiftZ: 0 };
         {
             const hA = personA.headParts.getWorldPosition(new THREE.Vector3());
             const hB = personB.headParts.getWorldPosition(new THREE.Vector3());
@@ -4793,6 +4965,7 @@
         if (personA && personB && perfBase) {
             let tWaistX = 0, tWaistZ = 0, tWaistY = 0, tBx = 0, tBz = 0, tBhx = 0, tBy = 0, tBhy = 0, tCrouchA = 0;
             let tBShiftX = 0, tBShiftY = 0, tBShiftZ = 0;
+            let tAShiftX = 0, tAShiftZ = 0;
             archEnvNow = 0;
             if (isPlayingMusic && audioCtx) {
                 const beatPos = currentBeatPos();
@@ -4811,44 +4984,11 @@
                     const energyA = Math.min(1, vnCount / 16);
                     const energyB = Math.min(1, pnCount / 22);
                     if (energyB >= 0.85) climaxB = Math.min(1, climaxB + 0.012 * motionDtF); else climaxB = Math.max(0, climaxB - 0.01 * motionDtF);
-                    // A (バイオリン): 密度が高いところで腰から少し前に乗り、音域でわずかに傾く
-                    tWaistX = 0.015 + 0.045 * energyA;
-                    if (vn && instrumentA === 'flute') tWaistZ = Math.max(-0.02, Math.min(0.02, (vn[1] - 72) * 0.0012));
-                    // 音楽連動 (A): 弓のストロークに体を小さく同調させ、フレーズの切れ目で呼吸、長い音と小節頭でアクセント
-                    if (instrumentA === 'violin') {
-                        // 音ごとには揺れず、フレーズの山へ向かって体が入り、終わりで抜ける
-                        const ph = violinPhraseAt(beatPos);
-                        tWaistX = 0.012 + 0.050 * ph.env * ph.weight;
-                        tWaistZ = 0.016 * ph.env * ph.side;
-                        tWaistY = 0.012 * ph.env * ph.side;
-                        // 長い全弓だけは肩に続いて胴もわずかに付いていく
-                        tWaistY += bowSlideNow * 0.14 * bowLongSm;
-                        tWaistZ += bowSlideNow * 0.10 * bowLongSm;
-                        // フレーズ終わりは力が抜ける: 前への乗りを戻し、膝がわずかに緩む
-                        const release = smoothStep01((ph.prog - 0.82) / 0.18);
-                        tWaistX *= 1 - 0.35 * release;
-                        tWaistZ *= 1 - 0.25 * release;
-                        tCrouchA = 0.014 * release;
-                        if (ph.index !== lastPhraseIdx) { breathA = 1; lastPhraseIdx = ph.index; }
-                    } else if (violinIdxNow >= 0) {
-                        // 体の同調: 速い所は小さく、長い音・強い所は大きめに(表現の誇張)
-                        const bodySync = (1.25 - 0.65 * bowFastSm)
-                            * (0.80 + 0.55 * bowDynNow);
-                        tWaistZ += bowSlideNow * 0.85 * bodySync;
-                        tWaistY += bowSlideNow * 0.65 * bodySync;
-                        tWaistX += 0.022 * bodySync * Math.sin(bowPhaseNow * Math.PI);
-                        if (violinIdxNow !== lastViolinIdxMotion) {
-                            const nNow = VIOLIN_NOTES[violinIdxNow];
-                            const nPrev = VIOLIN_NOTES[violinIdxNow - 1];
-                            const gap = nPrev ? nNow.onset - (nPrev.onset + nPrev.dur) : 99;
-                            if (gap >= 0.75 || beatToSec(nNow.onset + nNow.dur) - beatToSec(nNow.onset) >= 2.2) breathA = 1;
-                            if (gap >= 0.75 || beatToSec(nNow.onset + nNow.dur) - beatToSec(nNow.onset) >= 1.8) { accentA = 1; crouchPulseA = 1; }
-                            lastViolinIdxMotion = violinIdxNow;
-                        }
-                    }
-                    tWaistX += 0.045 * accentASm - (instrumentA === 'violin' ? 0.018 : 0.030) * breathASm;
-                    if (instrumentA === 'flute') { tWaistX -= 0.014 * breathA; fluteSwaySm += (fluteSwayT - fluteSwaySm) * (1 - Math.pow(0.96, motionDtF)); tWaistZ += fluteSwaySm; }
-                    // 盛り上がり (A): 長くて高い音の真ん中で仰け反り、アクセントと反りで膝が沈む
+                    // A: 体重移動・前後の乗り・入りの合図・膝の受け (腕の動きとは独立に譜面から決める)
+                    const bm = bodyMotionAt(beatPos);
+                    const isFl = instrumentA === 'flute';
+                    if (bm.index !== lastPhraseIdx) { breathA = 1; lastPhraseIdx = bm.index; }
+                    // 盛り上がり: 長くて高い音の真ん中で胸を開いて少し反る
                     if (vn && vn[1] >= 79 && beatToSec(vn[0] + vn[2]) - beatToSec(vn[0]) >= 1.7) {
                         if (vn[0] !== archActiveOnset && beatToSec(beatPos) - lastArchSec >= 12) { archActiveOnset = vn[0]; lastArchSec = beatToSec(beatPos); }
                         if (vn[0] === archActiveOnset) {
@@ -4856,9 +4996,15 @@
                             archEnvNow = Math.sin(ph * Math.PI) * Math.min(1, 0.4 + (vn[1] - 79) / 8);
                         }
                     }
-                    tWaistX -= 0.075 * archEnvNow;
-                    tCrouchA = instrumentA === 'violin' ? 0.035 * archEnvNow
-                        : 0.060 * crouchPulseA + 0.035 * archEnvNow;
+                    tWaistX = 0.006 + (isFl ? 0.040 : 0.058) * bm.lean - (isFl ? 0.050 : 0.042) * bm.lift
+                        - 0.055 * archEnvNow + 0.008 * bm.pulse;
+                    tWaistY = (isFl ? 0.035 : 0.050) * bm.sway;
+                    tWaistZ = -(isFl ? 0.018 : 0.024) * bm.sway + (isFl ? 0 : 0.022 * bm.lift); // 弦は合図で渦巻きが上がる
+                    tAShiftX = (isFl ? 0.030 : 0.036) * bm.sway;
+                    tAShiftZ = 0.006 * bm.lift - 0.016 * bm.lean + 0.008 * archEnvNow;           // 前へ乗る分、腰は後ろへ
+                    tCrouchA = 0.012 - 0.011 * bm.lift + 0.015 * bm.settle + 0.005 * bm.pulse - 0.006 * archEnvNow;
+                    // 長い全弓だけは胴がわずかに付いていく
+                    if (!isFl) { tWaistY += bowSlideNow * 0.14 * bowLongSm; tWaistZ += bowSlideNow * 0.08 * bowLongSm; }
                     // 左手: 運指表 (弦・指・ポジション) に従って押さえる
                     if (instrumentA === 'violin' && vRig) animateLeftHand(beatPos);
                     // B (ピアノ演奏感): 音域重心へ胴体ごと寄り、フレーズ弧で揺れ、
@@ -4885,19 +5031,13 @@
                     tBShiftZ = (0.022 * en + 0.010 * perf.bounce) * relax - 0.012 * breathB;
                 }
             }
-            // 身体の揺れ (この別ファイルだけ): 一定周期ではなく、フレーズの山・
-            // 長い音の全弓・強弱・アクセントで作られた腰の目標を増幅する。
-            // 速い所では増幅を抑えて安定させ、長い音・盛り上がりで大きくする。
-            { const swayAmp = 2.15 * (1 - 0.38 * Math.min(1, bowFastSm)) * (0.85 + 0.35 * bowDynNow);
-              tWaistX *= swayAmp; tWaistZ *= swayAmp * 1.25; tWaistY *= swayAmp;
-              tCrouchA = Math.max(tCrouchA, Math.min(0.060,
-                  Math.abs(tWaistZ) * 0.38 + Math.max(0, tWaistX) * 0.20 + 0.030 * archEnvNow)); }
             const L = 1 - Math.pow(0.97, motionDtF), L7 = 1 - Math.pow(0.93, motionDtF), S = perfState;
             { const dtW = motionDtSec();
-              // 位相をずらす: 横の傾きが先、前後の乗りが次、回転が最後に付いてくる
-              [S.waistX, waistVel.x] = dampScalar(S.waistX, tWaistX, waistVel.x, 0.16, dtW);
-              [S.waistZ, waistVel.z] = dampScalar(S.waistZ, tWaistZ, waistVel.z, 0.11, dtW);
-              [S.waistY, waistVel.y] = dampScalar(S.waistY, tWaistY, waistVel.y, 0.20, dtW); }
+              [S.aShiftX, aShiftVel.x] = dampScalar(S.aShiftX, tAShiftX, aShiftVel.x, 0.14, dtW);   // 骨盤が先
+              [S.aShiftZ, aShiftVel.z] = dampScalar(S.aShiftZ, tAShiftZ, aShiftVel.z, 0.16, dtW);
+              [S.waistX, waistVel.x] = dampScalar(S.waistX, tWaistX, waistVel.x, 0.14, dtW);
+              [S.waistZ, waistVel.z] = dampScalar(S.waistZ, tWaistZ, waistVel.z, 0.20, dtW);
+              [S.waistY, waistVel.y] = dampScalar(S.waistY, tWaistY, waistVel.y, 0.22, dtW); }
             S.bx += (tBx - S.bx) * L;
             S.bz += (tBz - S.bz) * L;
             S.bhx += (tBhx - S.bhx) * L;
@@ -4906,7 +5046,7 @@
             S.bShiftX += (tBShiftX - S.bShiftX) * L7;
             S.bShiftY += (tBShiftY - S.bShiftY) * L;
             S.bShiftZ += (tBShiftZ - S.bShiftZ) * L7;
-            [S.crouchA, crouchVel] = dampScalar(S.crouchA, tCrouchA, crouchVel, 0.07, motionDtSec()); // 膝は先に緩む
+            [S.crouchA, crouchVel] = dampScalar(S.crouchA, tCrouchA, crouchVel, 0.10, motionDtSec());
             accentPulse *= Math.pow(0.93, motionDtF);
             breathA *= Math.pow(0.965, motionDtF); breathB *= Math.pow(0.965, motionDtF); accentA *= Math.pow(0.94, motionDtF); crouchPulseA *= Math.pow(0.965, motionDtF); glanceEnv *= Math.pow(0.96, motionDtF); weightRH *= Math.pow(0.94, motionDtF); weightLH *= Math.pow(0.94, motionDtF);
             // 演奏モーションは perfGain でゲート。待機中は呼吸だけ
@@ -4914,14 +5054,7 @@
             const G = perfGain, idleW = 1 - G;
             const brA = idleW * 0.0026 * Math.sin(idleClock * 2 * Math.PI / 4.2);
             const brB = idleW * 0.0022 * Math.sin(idleClock * 2 * Math.PI / 4.2 + 1.7);
-            // A: 上体の傾き・回転に重心移動 (左右・前後) と膝の緩みを連動させる。
-            // 足裏は poseLeg 側で重心移動ぶんを差し引くため床に固定されたまま。
-            // 重心移動は腰の傾きより遅れて付いてくる (一塊で揺れる感じをなくす)
-            { const dtS = motionDtSec();
-              [shiftSm.x, shiftVel.x] = dampScalar(shiftSm.x, -S.waistZ * 0.55, shiftVel.x, 0.18, dtS);
-              [shiftSm.z, shiftVel.z] = dampScalar(shiftSm.z, S.waistX * 0.45, shiftVel.z, 0.18, dtS); }
-            const swayShiftX = shiftSm.x * G; // 傾いた側へ体重を移す
-            const swayShiftZ = shiftSm.z * G;  // 前へ乗る時は重心も前へ
+            // A: 足は床に固定し、腰(位置と傾き)を動かして膝で吸収する
             // スクロールの慣性: 体の揺れに対して楽器がわずかに遅れてついてくる。
             // 顎当て付近を支点に回すので顎・肩との接触は崩れず、左手も同じ回転に乗る。
             if (instrumentA === 'violin' && vRig && vRig.baseQuat) {
@@ -4939,16 +5072,13 @@
                     .add(vRig.basePos.clone().sub(vRig.pivotBody).applyQuaternion(vRig.inertiaQ));
             }
             personA.bodyGroup.rotation.set(perfBase.aBodyRot.x + S.waistX * G + brA, perfBase.aBodyRot.y + S.waistY * G, perfBase.aBodyRot.z + S.waistZ * G);
-            personA.bodyGroup.position.set(
-                perfBase.aBodyPos.x + swayShiftX,
-                perfBase.aBodyY - S.crouchA * G + brA * 0.35,
-                perfBase.aBodyPos.z + swayShiftZ);
+            const posA = personA.bodyGroup.position;
+            posA.set(perfBase.aBodyPos.x + S.aShiftX * G, perfBase.aBodyY - S.crouchA * G + brA * 0.35, perfBase.aBodyPos.z + S.aShiftZ * G);
+            posA.y = stanceHipLimit(personA, posA, personA.bodyGroup.quaternion);
             bodySwayNow = { waistX: S.waistX * G, waistZ: S.waistZ * G, waistY: S.waistY * G,
-                shiftX: swayShiftX, shiftZ: swayShiftZ, crouch: S.crouchA * G };
+                shiftX: S.aShiftX * G, shiftZ: S.aShiftZ * G, crouch: S.crouchA * G };
             const qiA = personA.bodyGroup.quaternion.clone().invert();
-            for (const leg of personA.legs) {
-                poseLeg(personA, leg, S.crouchA * G, qiA, { x: swayShiftX, z: swayShiftZ });
-            }
+            for (const leg of personA.legs) poseStanceLeg(personA, leg, posA, qiA);
             // B: 腰から倒す。脚は床に残るよう腰の回転を打ち消す (手はピアノ側でワールド固定)
             personB.bodyGroup.rotation.set(perfBase.bBodyRot.x + S.bx * G + brB, perfBase.bBodyRot.y + S.by * G, perfBase.bBodyRot.z + S.bz * G);
             personB.bodyGroup.position.set(
