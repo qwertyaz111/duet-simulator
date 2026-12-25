@@ -355,6 +355,10 @@
                 自作のピアノ単体試作から移植した造形です。鍵盤は演奏に合わせて沈む既存の88鍵をそのまま使っています。
             </div>
             <div class="credit-item">
+                <strong>🦶 補助ペダル付き足台</strong><br>
+                自作の小道具です。Bの身長が低い時に自動で付き、両足を台の上に乗せられます。台の高さは身長に合わせて変わります。
+            </div>
+            <div class="credit-item">
                 <strong>🎹 ピアノ音源</strong><br>
                 Salamander Grand Piano by Alexander Holm（Yamaha C5 実録音）<br>
                 配布：<a href="https://github.com/Tonejs/audio/tree/master/salamander" target="_blank" rel="noopener">Tone.js audio</a><br>
@@ -512,6 +516,7 @@
     // 範囲は -0.30〜0.02m。
     let benchSeatY = CHAIR_HEIGHT, pianoBenchZ = -0.3;
     let sustainPedal = null, sustainPedalDir = 1, pedalAmount = 0;
+    let auxPedalPivot = null, auxPedalLink = null, auxPedalPush = null; // 補助ペダル (別ファイル試作)
     // ===== ピアノ鍵盤 88鍵 (A0=21〜C8=108) =====
     // 軽音部Bキーボードの造形方式を88鍵へ拡張: 白鍵は幅23.6mmピッチ・
     // 奥行き148mmの個別キー (隙間あり)、黒鍵は幅約11.8mm・奥行き95mm・
@@ -592,8 +597,20 @@
 
     let PEDAL_SEGMENTS = [], PEDAL_CHANGES = [];
     function pianoLayoutForHeight(heightCm) {
-        const h = Math.max(0.8, Math.min(2.4, (parseFloat(heightCm) || 171.5) * 0.01)) / 1.039; // 身体寸法の基準はmodelH（頭頂=入力身長）
-        const seatY = Math.max(0.40, Math.min(0.54, 0.655 - 0.13 * h));
+        const cm = parseFloat(heightCm) || 171.5;
+        const h = Math.max(0.8, Math.min(2.4, cm * 0.01)) / 1.039; // 身体寸法の基準はmodelH（頭頂=入力身長）
+        // 補助ペダル (ペダルエクステンダー): Bが150cm未満で右足が元の
+        // ペダルへ自然に届かない時は、身長から自動で台を付ける。
+        // 台の高さ auxH = 7.5cm + (150-Bcm)*0.45cm (上限21cm)。実物の
+        // 天板高さ (約12.5〜22.5cm) に寄せ、146cmで9.3cm、140cmで
+        // 12.0cm、120cmで21.0cm。150cm以上・デフォルト171.5cmでは無し。
+        const aux = cm < 150;
+        const auxH = aux ? Math.min(0.21, 0.075 + (150 - cm) * 0.0045) : 0;
+        // 足台がある時は構えを最適化する: 座面を1.5cm下げ、椅子を
+        // 後ろへ下げる (120cmで4.5cm、140cm以上で7.0cm)。台を高く
+        // した分と合わせて太ももの傾きが緩み、膝が自然に開く。
+        const seatY = Math.max(0.40, Math.min(0.54, 0.655 - 0.13 * h)) - (aux ? 0.015 : 0);
+        const auxBack = aux ? 0.045 + 0.025 * Math.max(0, Math.min(1, (cm - 120) / 20)) : 0;
         // 股関節は座面上0.035m、大腿=脛=0.225h。ペダル足首までの距離が
         // 膝内角125度になる長さ (legH*sin(62.5度)) になる前後位置を解く。
         const hipY = seatY + 0.035, legH = 0.45 * h;
@@ -602,7 +619,10 @@
         return {
             h: h,
             seatY: seatY,
-            bz: Math.max(-0.30, Math.min(0.02, 0.3725 - dz))
+            bz: Math.max(-0.30, Math.min(0.02, 0.3725 - dz)) - auxBack,
+            aux: aux, auxH: auxH,
+            auxAnkleY: auxH + 0.062, auxAnkleZ: 0.30,
+            auxLeftAnkleY: auxH + 0.036, auxLeftAnkleZ: 0.27
         };
     }
     // サステインペダルの踏み替え点: 半小節ごとにピアノ声部の和声 (ピッチクラス集合と
@@ -3576,9 +3596,11 @@
             const pivot = new THREE.Group();
             pivot.position.set(x, 0.068, 0.47); // 付け根は台座の中
             // ペダルは水平に。レバー後端は台座・下前板の中まで差し込んで
-            // 本体にくっつけ、前に出るのは台座前面 (z=0.455) から約10cm
-            const lever = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.012, 0.135), brassMat);
-            lever.position.set(0, -0.006, -0.0425);
+            // 本体にくっつけ、前に出るのは台座前面 (z=0.455) から約10cm。
+            // レバーと踏み面は上面 (y=0.065) と厚みを揃え、レバーを踏み面の
+            // 後端 (local z=-0.070) で止めて、重なりによる段差を作らない
+            const lever = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.014, 0.095), brassMat);
+            lever.position.set(0, -0.010, -0.0225);
             pivot.add(lever);
             const toePad = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.014, 0.045), brassMat);
             toePad.position.set(0, -0.010, -0.0925);
@@ -3927,6 +3949,106 @@
         bench.position.set(0, 0, pianoBenchZ - 0.02);
         furnitureGroup.add(bench);
         }
+
+        // 補助ペダル付き足台: B150cm未満で自動で付く。単体ファイルの
+        // 箱型 (幅0.435・奥行0.30、z=0.15〜0.45) を移植し、ピアノ側の
+        // 縦板からいつもの真鍮ペダル3本が奏者側へ生える。箱の中の連結棒が
+        // 元のサステインペダルを押す。グランド／アップライト共通
+        // (元のペダルつま先はどちらも z≈0.36、サステインは x=-0.06)。
+        auxPedalPivot = null; auxPedalLink = null; auxPedalPush = null;
+        if (typeof window !== 'undefined') window.__duetAuxPedal = {
+            enabled: layout.aux, height: layout.auxH, pianoType: pianoType,
+            seatY: layout.seatY, bz: layout.bz };
+        if (layout.aux) {
+            // 単体ファイル (aux-pedal-only-prototype.html) の箱型を部品一式で移植。
+            // 幅0.435・奥行0.30 (z=0.15〜0.45)。黒い箱のピアノ側の立ち上がりから
+            // いつもの真鍮ペダル3本が奏者側へ生え、両側面に大きな丸ノブがあり、
+            // 高さが上がると箱と下側の台の間に隙間が見えるシンプルな形。
+            const H = layout.auxH;
+            const aux = new THREE.Group();
+            const auxWood = new THREE.MeshPhongMaterial({ color: 0x1d1d20, shininess: 35 });
+            const auxDark = new THREE.MeshPhongMaterial({ color: 0x101012, shininess: 20 });
+            // いつものペダルの真鍮 (アップライトのペダルと同じ)
+            const auxBrass = new THREE.MeshPhongMaterial({ color: 0xbf9a4b, shininess: 85 });
+            const auxSteel = new THREE.MeshPhongMaterial({ color: 0x3a3f44, shininess: 80 });
+            const auxRubber = new THREE.MeshPhongMaterial({ color: 0x0d0d0d, shininess: 12 });
+            const auxFelt = new THREE.MeshPhongMaterial({ color: 0x8e2432, shininess: 8 });
+            const addAuxBox = (w, h, d, x, y, z, mat) => {
+                const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+                m.position.set(x, y, z); aux.add(m); return m;
+            };
+            const CX = 0.03; // 台の中心x (ペダル3本 x=-0.06/0/0.06 を覆う)
+            const topY = H + 0.018;
+            // 下側の台と、内側の昇降部。高さが上がると箱との間に隙間が見える。
+            addAuxBox(0.435, 0.025, 0.30, CX, 0.0125, 0.30, auxDark);
+            const boxT = Math.max(0.030, Math.min(0.085, H - 0.010));
+            const boxBottom = topY - boxT;
+            if (boxBottom > 0.025) {
+                addAuxBox(0.36, boxBottom - 0.025, 0.23, CX, (0.025 + boxBottom) / 2, 0.30, auxDark);
+            }
+            // 黒い箱型の台。天板は平らで、ピアノ側だけ少し立ち上がる。
+            addAuxBox(0.435, boxT, 0.30, CX, topY - boxT / 2, 0.30, auxWood);
+            addAuxBox(0.435, 0.072, 0.045, CX, topY + 0.036, 0.4275, auxWood);
+            // 両側面の大きな丸い昇降ノブ
+            [-1, 1].forEach(sx => {
+                const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.010, 0.010, 0.035, 12), auxDark);
+                shaft.rotation.z = Math.PI / 2;
+                shaft.position.set(CX + sx * 0.232, Math.max(0.045, boxBottom + boxT * 0.35), 0.36);
+                aux.add(shaft);
+                const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.030, 28), auxDark);
+                knob.rotation.z = Math.PI / 2;
+                knob.position.set(CX + sx * 0.262, shaft.position.y, 0.36);
+                aux.add(knob);
+            });
+            // 補助ペダル3本: 縦板に取り付けられ、真鍮レバーが奏者側へ生え、
+            // つま先パッドは手前側 (z≈0.295) にある。パッドの下近くの押し棒が
+            // 踏み込みで下がる。サステイン側 (x=-0.06) だけが和声で動く。
+            [-0.06, 0, 0.06].forEach(px => {
+                // 縦板前面のペダル出口 (暗いスリット)
+                addAuxBox(0.040, 0.052, 0.006, px, topY + 0.037, 0.403, auxDark);
+                const pivot = new THREE.Group();
+                pivot.position.set(px, topY + 0.040, 0.425);
+                const lever = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.009, 0.145), auxBrass);
+                lever.position.set(0, 0, -0.068);
+                pivot.add(lever);
+                const toePad = new THREE.Mesh(new THREE.BoxGeometry(0.050, 0.012, 0.070), auxBrass);
+                toePad.position.set(0, 0.001, -0.130);
+                pivot.add(toePad);
+                aux.add(pivot);
+                // パッドの下近くの押し棒: 天板へ入り、踏むと下がる。
+                const push = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.007, 0.007, 0.040, 12), auxSteel);
+                push.position.set(px, topY + 0.018, 0.335);
+                push.userData.baseY = push.position.y;
+                aux.add(push);
+                const pushFoot = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.013, 0.015, 0.008, 14), auxRubber);
+                pushFoot.position.set(px, topY + 0.002, 0.335);
+                pushFoot.userData.baseY = pushFoot.position.y;
+                aux.add(pushFoot);
+                if (px === -0.06) {
+                    auxPedalPivot = pivot;
+                    auxPedalPush = push;
+                    auxPedalPush.userData.foot = pushFoot;
+                }
+            });
+            // 連結棒: 箱の中を通って元のサステインペダルへ下りる棒。
+            // 下端は赤フェルトのパッドで、待機時は元のペダルの約1mm上に
+            // 浮き、踏み込みで一緒に下がって押す。
+            const linkTopY = H + 0.030, linkBotY = 0.074;
+            const link = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.006, 0.006, Math.max(0.02, linkTopY - linkBotY), 10), auxSteel);
+            link.position.set(-0.06, (linkTopY + linkBotY) / 2, 0.395);
+            link.userData.baseY = link.position.y;
+            aux.add(link);
+            auxPedalLink = link;
+            const linkFoot = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.008, 0.048), auxFelt);
+            linkFoot.position.set(-0.06, 0.070, 0.395);
+            linkFoot.userData.baseY = linkFoot.position.y;
+            aux.add(linkFoot);
+            auxPedalLink.userData.foot = linkFoot;
+            furnitureGroup.add(aux);
+        }
     }
 
     function createMannequin(color, heightCm, gender, name, role, standing) {
@@ -4034,6 +4156,9 @@
                 // ペダル pivot (y=0.068,z=0.47)、toePad 上面前縁は local (y=-0.003,z=-0.115)、
                 // 回転は 0.10-0.13*amount。脛先中心は world z=0.3725、底面は脛方向に垂直。
                 const pedalAnkleY = amount => {
+                    // 補助ペダル使用時は脛先が補助ペダルのパッド上に乗り、
+                    // 踏み下がりに合わせて一緒に下がる (待機時も離れない)
+                    if (layout.aux) return layout.auxAnkleY - 0.012 * amount; // パッドの沈み (約1.2cm) に脛先も合わせる
                     const rot = 0.10 - 0.13 * amount;
                     const toeFrontZ = 0.47 - 0.003 * Math.sin(rot) - 0.115 * Math.cos(rot);
                     const toeFrontY = 0.068 - 0.003 * Math.cos(rot) + 0.115 * Math.sin(rot);
@@ -4055,6 +4180,8 @@
                 // 左足は脛先の底面が床 (y=0) に触れる高さを解く (1mm沈めて接触を見せる)。
                 // 右足のペダル接触は従来通り pedalAnkleY で解く。
                 const floorAnkleY = () => {
+                    // 補助ペダル使用時は左足を足台の上に置く
+                    if (layout.aux) return layout.auxLeftAnkleY;
                     let ay = 0.02;
                     for (let i = 0; i < 8; i++) {
                         const ank = new THREE.Vector3(footX, ay, 0.11 - layout.bz);
@@ -4067,7 +4194,8 @@
                     return ay;
                 };
                 const ankle = new THREE.Vector3(footX, isRight ? pedalAnkleY(0) : floorAnkleY(),
-                    (isRight ? 0.3725 : 0.11) - layout.bz);
+                    (layout.aux ? (isRight ? layout.auxAnkleZ : layout.auxLeftAnkleZ)
+                                : (isRight ? 0.3725 : 0.11)) - layout.bz);
                 const knee = solveKnee(ankle);
                 const seg = (a, b, w) => {
                     const dir = new THREE.Vector3().subVectors(b, a);
@@ -4082,7 +4210,7 @@
                 if (isRight) {
                     // ペダルの沈みに合わせて脛先も一緒に下げる (接触を保つ)
                     group.poseRightLeg = amount => {
-                        const ank = new THREE.Vector3(footX, pedalAnkleY(amount), 0.3725 - layout.bz);
+                        const ank = new THREE.Vector3(footX, pedalAnkleY(amount), (layout.aux ? layout.auxAnkleZ : 0.3725) - layout.bz);
                         const kn = solveKnee(ank);
                         const place = (mesh, a, b) => {
                             const dir = new THREE.Vector3().subVectors(b, a);
@@ -5084,6 +5212,17 @@
             const target = (isPlayingMusic && audioCtx) ? pedalAmountAt(currentBeatPos()) : 0;
             pedalAmount += (target - pedalAmount) * (1 - Math.pow(0.45, motionDtF));
             if (sustainPedal) sustainPedal.rotation.x = sustainPedalDir * 0.13 * pedalAmount; // つま先側を踏み下げる (グランド+z / アップライト-z)
+            if (auxPedalPivot) auxPedalPivot.rotation.x = -0.09 * pedalAmount; // 単体ファイルと同じ沈み込み (つま先先端で約1.48cm)
+            if (auxPedalPush) {
+                auxPedalPush.position.y = auxPedalPush.userData.baseY - 0.008 * pedalAmount;
+                const pf = auxPedalPush.userData.foot;
+                if (pf) pf.position.y = pf.userData.baseY - 0.008 * pedalAmount;
+            }
+            if (auxPedalLink) {
+                auxPedalLink.position.y = auxPedalLink.userData.baseY - 0.012 * pedalAmount;
+                const lf = auxPedalLink.userData.foot;
+                if (lf) lf.position.y = lf.userData.baseY - 0.012 * pedalAmount;
+            }
             if (personB && personB.poseRightLeg) personB.poseRightLeg(pedalAmount);
             updatePianoKeys((audioCtx && DUET_TOTAL_BEATS && !musicStarting) ? secToBeat(audioCtx.currentTime - musicStartCtxTime + 0.025) % DUET_TOTAL_BEATS : currentBeatPos(), isPlayingMusic && !!audioCtx);
         }
