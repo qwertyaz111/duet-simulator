@@ -502,10 +502,14 @@
     const CHAIR_HEIGHT = 0.42;
     const PIANO_HEIGHT = 0.73;
     // ピアノ椅子の座面高とBの前後位置は身長から決める。
-    // legH=0.45h, 大腿=脛=0.225h。足首高0.075m、股関節は座面上0.035mとし、
-    // 大腿が約6度下り膝が足首のほぼ真上に来る座面高 seatY=0.03+0.2485h を
-    // 実物の調整椅子の範囲 0.40〜0.54m に収める。Bのzは膝がペダル足首位置
-    // (world z=0.16) の真上に来るよう bz=0.22-0.221h (範囲 -0.30〜-0.04)。
+    // 鍵盤の高さ (0.73m) は固定なので、座面は背が高い人ほど低く、
+    // 背が低い人ほど高くする: seatY=0.655-0.13h (h=modelH)。
+    // 165cmで約0.45m、171.5cmで従来通り約0.44m。実物の調整椅子の
+    // 範囲 0.40〜0.54m に収める (120cmで約0.51m、200cmで約0.41m)。
+    // 椅子の前後位置 bz は、右足をペダル (足首 world z=0.3725、高さ約0.105m)
+    // に置いたとき膝の内角が約125度になる位置を解く。背が高い人ほど
+    // 脚が長い分だけ後ろへ、背が低い人ほど鍵盤へ手が届くよう前へ寄る。
+    // 範囲は -0.30〜0.02m。
     let benchSeatY = CHAIR_HEIGHT, pianoBenchZ = -0.3;
     let sustainPedal = null, sustainPedalDir = 1, pedalAmount = 0;
     // ===== ピアノ鍵盤 88鍵 (A0=21〜C8=108) =====
@@ -589,10 +593,16 @@
     let PEDAL_SEGMENTS = [], PEDAL_CHANGES = [];
     function pianoLayoutForHeight(heightCm) {
         const h = Math.max(0.8, Math.min(2.4, (parseFloat(heightCm) || 171.5) * 0.01)) / 1.039; // 身体寸法の基準はmodelH（頭頂=入力身長）
+        const seatY = Math.max(0.40, Math.min(0.54, 0.655 - 0.13 * h));
+        // 股関節は座面上0.035m、大腿=脛=0.225h。ペダル足首までの距離が
+        // 膝内角125度になる長さ (legH*sin(62.5度)) になる前後位置を解く。
+        const hipY = seatY + 0.035, legH = 0.45 * h;
+        const d = legH * Math.sin(62.5 * Math.PI / 180);
+        const dz = Math.sqrt(Math.max(0.0001, d * d - (hipY - 0.105) * (hipY - 0.105)));
         return {
             h: h,
-            seatY: Math.max(0.40, Math.min(0.54, 0.03 + 0.2485 * h)),
-            bz: Math.max(-0.30, Math.min(-0.04, 0.22 - 0.221 * h))
+            seatY: seatY,
+            bz: Math.max(-0.30, Math.min(0.02, 0.3725 - dz))
         };
     }
     // サステインペダルの踏み替え点: 半小節ごとにピアノ声部の和声 (ピッチクラス集合と
@@ -3768,7 +3778,7 @@
         // トムソン椅子 (実物比で精査): 全高0.90m・幅0.39m・奥行0.415m (甲南No.5)、
         // 座面約0.39x0.415m。黒い木枠+背もたれ(縦桟3本)+ワインレッド座面。
         // 椅子自体の大きさ(枠・脚・背もたれ)は身長によらず固定で、
-        // 座面だけがラック式昇降機構で上下する (座面高は従来の式のまま40〜54cm)。
+        // 座面だけがラック式昇降機構で上下する (座面高はベンチと同じ式で40〜54cm)。
         const bench = new THREE.Group();
         const cushionMat = new THREE.MeshPhongMaterial({ color: 0x5a1f2b, shininess: 38 }); // ワインレッドの座面
         const benchWoodMat = new THREE.MeshPhongMaterial({ color: 0x17130f, shininess: 55 });
