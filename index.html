@@ -1540,16 +1540,16 @@
         while (bodyPlan[i + 1] && bodyPlan[i + 1].t0 - LEAD <= sec) i++;
         const p = bodyPlan[i], prev = bodyPlan[i - 1];
         out.index = i;
-        // 体重移動: 入りの合図と一緒に反対の足へ移り、長い句では中央へ少し戻る
-        const len = Math.max(0.5, p.t1 - p.t0);
-        const T = Math.max(0.9, Math.min(2.6, 0.7 * len));
-        const amp = q => q ? q.side * (0.5 + 0.5 * q.weight) * (1 - 0.45 * smoothStep01((sec - q.t0 - 2) / 4)) : 0;
-        const k = smoothStep01((sec - (p.t0 - LEAD)) / T);
-        out.sway = amp(prev) * (1 - k) + amp(p) * k;
         // 前への乗り: 句の山へ向かって入り、終わりで抜ける
         const env = sec < p.t0 ? 0 : sec < p.tp ? smoothStep01((sec - p.t0) / (p.tp - p.t0))
                   : 1 - smoothStep01((sec - p.tp) / Math.max(0.3, p.t1 - p.tp));
         out.lean = env * p.weight;
+        // 左右の体重移動: フレーズごとに左右交互にはしない (とりあえず揺れて見えるため)。
+        // 強い句の山へ向かう時だけ同じ向きへ少し寄り、句の終わりで中央へ戻る。
+        // 弱い句ではほぼ動かず、入りの合図の前だけ反対へ僅かに溜める。
+        const drive = Math.max(0, p.weight - 0.55) * 1.5;
+        out.sway = env * drive;
+        if (sec < p.t0 && sec > p.t0 - LEAD) out.sway -= 0.18 * p.cue * smoothStep01((sec - (p.t0 - LEAD)) / LEAD);
         // 入りの前に吸いながら伸び上がり、音が出たら膝で受ける
         for (const q of [p, bodyPlan[i + 1]]) {
             if (!q) continue;
@@ -5161,13 +5161,14 @@
                             archEnvNow = Math.sin(ph * Math.PI) * Math.min(1, 0.4 + (vn[1] - 79) / 8);
                         }
                     }
-                    // 体重移動は現行の約1.5倍 (骨盤左右最大約5cm・腰回旋最大約4.5°)。
-                    // 足固定・膝吸収・骨盤先行の平滑化は現行のまま
+                    // 体重移動は現行の約1.5倍。左右の揺れだけ少し落とす (LAT=0.72)。
+                    // 前後の寄り・沈み込み・足固定・膝吸収・骨盤先行の平滑化は現行のまま
+                    const LAT = 0.72;
                     tWaistX = 0.006 + BODY_AMP * ((isFl ? 0.040 : 0.058) * bm.lean - (isFl ? 0.050 : 0.042) * bm.lift
                         + 0.008 * bm.pulse) - 0.055 * archEnvNow;
-                    tWaistY = BODY_AMP * (isFl ? 0.035 : 0.050) * bm.sway;
-                    tWaistZ = BODY_AMP * (-(isFl ? 0.018 : 0.024) * bm.sway + (isFl ? 0 : 0.022 * bm.lift)); // 弦は合図で渦巻きが上がる
-                    tAShiftX = BODY_AMP * (isFl ? 0.030 : 0.036) * bm.sway;
+                    tWaistY = LAT * BODY_AMP * (isFl ? 0.035 : 0.050) * bm.sway;
+                    tWaistZ = BODY_AMP * (-LAT * (isFl ? 0.018 : 0.024) * bm.sway + (isFl ? 0 : 0.022 * bm.lift)); // 弦は合図で渦巻きが上がる
+                    tAShiftX = LAT * BODY_AMP * (isFl ? 0.030 : 0.036) * bm.sway;
                     tAShiftZ = BODY_AMP * (0.006 * bm.lift - 0.016 * bm.lean) + 0.008 * archEnvNow;           // 前へ乗る分、腰は後ろへ
                     tCrouchA = 0.012 + BODY_AMP * (- 0.011 * bm.lift + 0.015 * bm.settle + 0.005 * bm.pulse) - 0.006 * archEnvNow;
                     bodyHitNow = bodyHitAt(beatPos);
@@ -5177,11 +5178,11 @@
                         // 腰の平滑化 (0.22秒) も通る
                         const draw = Math.max(-0.25, Math.min(0.25, bowSlideNow));
                         const bowBodyK = (1 - pizzWeightNow) * (1 - 0.75 * bowFastSm);
-                        tWaistY += 0.11 * draw * bowBodyK;
-                        tWaistZ -= 0.05 * draw * bowBodyK;
-                        tAShiftX += 0.04 * draw * bowBodyK;
+                        tWaistY += LAT * 0.11 * draw * bowBodyK;
+                        tWaistZ -= LAT * 0.05 * draw * bowBodyK;
+                        tAShiftX += LAT * 0.04 * draw * bowBodyK;
                         // 長い全弓だけは胴がさらに付いていく (現行の二段構え)
-                        tWaistY += bowSlideNow * 0.14 * bowLongSm; tWaistZ += bowSlideNow * 0.08 * bowLongSm;
+                        tWaistY += LAT * bowSlideNow * 0.14 * bowLongSm; tWaistZ += LAT * bowSlideNow * 0.08 * bowLongSm;
                     }
                     // 左手: 運指表 (弦・指・ポジション) に従って押さえる
                     if (instrumentA === 'violin' && vRig) animateLeftHand(beatPos);
