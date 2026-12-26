@@ -5490,12 +5490,15 @@
                     }
                     const hs = states[key], hk = personB.userData.height / 1.715;
                     // 速いレガートは指が仕事をして手首は静か。和音・単音は手首を上げてから腕の重さを落とす
+                    // 手の浮き沈みは身長に比例させる。固定cmのままだと低い身長で腕に対して相対的に大きく、
+                    // 音ごとに跳ねるスタッカートっぽい動きに見えるため (126cmで約0.6倍)
+                    const motionK = Math.min(1, Math.pow(hk, 1.5));
                     const quiet = 1 - 0.7 * hs.legato;
                     const depthZ = PIANO_HAND_Z_WHITE + (PIANO_HAND_Z_BLACK - PIANO_HAND_Z_WHITE) * hs.black;
                     const want = new THREE.Vector3(
                         -(hs.centre + 0.30 * hs.lean * Math.min(1, Math.abs(hs.lean))) * PIANO_WHITE_W,
-                        PIANO_HEIGHT - benchSeatY + 0.018 + (0.026 * lift - 0.016 * dip) * quiet
-                            + 0.016 * hs.staccato + hs.arc + 0.008 * hs.black,
+                        PIANO_HEIGHT - benchSeatY + 0.018 + ((0.026 * lift - 0.016 * dip) * quiet
+                            + 0.016 * hs.staccato + hs.arc) * motionK + 0.008 * hs.black,
                         depthZ - 0.020 * hk - pianoBenchZ);
                     const S = arm.anchor.position;
                     const wantY = want.y;
